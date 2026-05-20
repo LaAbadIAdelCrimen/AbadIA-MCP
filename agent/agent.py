@@ -1,7 +1,7 @@
-import agent
-import httpx
 import os
-import json
+import httpx
+from google.adk.agents import Agent
+from google.adk.models.lite_llm import LiteLlm
 
 # --- Configuration ---
 MCP_SERVER_URL = os.getenv("MCP_SERVER_URL", "http://localhost:8000")
@@ -22,90 +22,127 @@ def load_file_content(path):
     with open(path, "r", encoding="utf-8") as f:
         return f.read()
 
-# --- Dynamic Tool Loading ---
-def create_tool_function(name, description, params):
-    """Dynamically creates a Python function for a given tool."""
+# --- Static ADK-Compliant Tools ---
 
-    def tool_function(**kwargs):
-        """A dynamically generated tool function."""
-        try:
-            # Make the API call to the MCP server
-            if params and params.get('properties'):
-                response = mcp_client.post(f"/tools/{name}", json=kwargs)
-            else:
-                response = mcp_client.get(f"/tools/{name}")
-            response.raise_for_status()
-            return response.json()
-        except httpx.RequestError as e:
-            return {"error": str(e)}
-
-    tool_function.__name__ = name
-    tool_function.__doc__ = description
-    return agent.tool(tool_function)
-
-def load_tools_from_mcp():
-    """Fetches the tool definitions from the MCP server and creates them dynamically."""
+def toggle_adso() -> dict:
+    """Toggles Adso between 'Follow' and 'Wait' states using the 'S' command."""
     try:
-        response = mcp_client.get("/mcp/tools")
+        response = mcp_client.post("/tools/toggle_adso")
         response.raise_for_status()
-        data = response.json()
-        tool_schemas = data.get("tools", [])
-
-        for schema in tool_schemas:
-            tool_name = schema["name"]
-            description = schema["description"]
-            # inputSchema is the standard MCP field
-            parameters = schema.get("inputSchema", {})
-            create_tool_function(tool_name, description, parameters)
-
+        return response.json()
     except httpx.RequestError as e:
-        print(f"Error loading tools from MCP server: {e}")
-    except (json.JSONDecodeError, KeyError) as e:
-        print(f"Error processing tools from MCP server: {e}")
+        return {"error": str(e)}
 
-# --- Main Agent ---
-def run_abadia_agent():
-    """
-    Initializes and runs the main AbadIA agent.
-    """
-    print("Initializing agent...")
+def move_to_location(location: str) -> dict:
+    """Moves Guillermo to a named location in the abbey (e.g., 'library', 'church')."""
+    try:
+        response = mcp_client.post("/tools/move_to_location", params={"location": location})
+        response.raise_for_status()
+        return response.json()
+    except httpx.RequestError as e:
+        return {"error": str(e)}
 
-    # Load tools from the MCP server
-    load_tools_from_mcp()
+def investigate_location(location: str) -> dict:
+    """Moves to and investigates a named location in the abbey (e.g., 'library', 'church')."""
+    try:
+        response = mcp_client.post("/tools/investigate_location", params={"location": location})
+        response.raise_for_status()
+        return response.json()
+    except httpx.RequestError as e:
+        return {"error": str(e)}
 
-    main_prompt = load_file_content(MAIN_PROMPT_PATH)
-    goals = load_file_content(GOALS_PATH)
-    strategies = load_file_content(STRATEGIES_PATH)
-    persona = load_file_content(PERSONA_PATH)
-    journeys = load_file_content(JOURNEYS_PATH)
+def talk_to_character(character: str) -> dict:
+    """Moves to a character and initiates a conversation (e.g., 'abbot', 'jorge')."""
+    try:
+        response = mcp_client.post("/tools/talk_to_character", params={"character": character})
+        response.raise_for_status()
+        return response.json()
+    except httpx.RequestError as e:
+        return {"error": str(e)}
 
-    system_prompt = f"""
-    # YOUR IDENTITY (Agent Persona)
-    {persona if persona else main_prompt}
+def get_full_game_state() -> dict:
+    """Retrieves the complete current game state JSON from the MCP server."""
+    try:
+        response = mcp_client.get("/tools/get_full_game_state")
+        response.raise_for_status()
+        return response.json()
+    except httpx.RequestError as e:
+        return {"error": str(e)}
 
-    # YOUR MISSION GOALS
-    {goals}
+def send_game_command(command: str) -> dict:
+    """Sends a single, low-level command to the game (e.g., 'UP', 'DOWN', 'SPACE')."""
+    try:
+        response = mcp_client.post("/tools/send_game_command", params={"command": command})
+        response.raise_for_status()
+        return response.json()
+    except httpx.RequestError as e:
+        return {"error": str(e)}
 
-    # EXPLORATION PROTOCOLS (Agent Journeys)
-    {journeys}
+def find_path(dest_x: int, dest_y: int, floor: int = 0) -> dict:
+    """Calculates a path of commands to reaching specific coordinates."""
+    try:
+        response = mcp_client.post("/tools/find_path_to_location", params={"dest_x": dest_x, "dest_y": dest_y, "floor": floor})
+        response.raise_for_status()
+        return response.json()
+    except httpx.RequestError as e:
+        return {"error": str(e)}
 
-    # AVAILABLE STRATEGIES
-    {strategies}
+def get_possible_moves() -> dict:
+    """Calculates all possible moves for Guillermo's current state."""
+    try:
+        response = mcp_client.get("/tools/get_possible_moves")
+        response.raise_for_status()
+        return response.json()
+    except httpx.RequestError as e:
+        return {"error": str(e)}
 
-    # EXECUTION HARNESS
-    You must play the game to achieve your goals. You are governed by the Harness Engineering (HE v3.0) standards.
-    
-    Follow these steps in a continuous loop:
-    1.  **Analyze:** Use `get_full_game_state` to understand the 3D grid and NPC positions.
-    2.  **Plan:** Select an Agent Journey or Strategy based on the current Horarium.
-    3.  **Execute:** Use the appropriate tools (move_to, talk_to, investigate) respecting the 2x2 volume rule.
-    
-    Now, begin your investigation.
-    """
-    print("Agent initialized successfully.")
-    
-    agent.run(system_prompt)
+# --- Prompt Loading & Construction ---
+main_prompt = load_file_content(MAIN_PROMPT_PATH)
+goals = load_file_content(GOALS_PATH)
+strategies = load_file_content(STRATEGIES_PATH)
+persona = load_file_content(PERSONA_PATH)
+journeys = load_file_content(JOURNEYS_PATH)
 
+system_prompt = f"""
+# YOUR IDENTITY (Agent Persona)
+{persona if persona else main_prompt}
 
-if __name__ == "__main__":
-    run_abadia_agent()
+# YOUR MISSION GOALS
+{goals}
+
+# EXPLORATION PROTOCOLS (Agent Journeys)
+{journeys}
+
+# AVAILABLE STRATEGIES
+{strategies}
+
+# EXECUTION HARNESS
+You must play the game to achieve your goals. You are governed by the Harness Engineering (HE v3.0) standards.
+
+Follow these steps in a continuous loop:
+1.  **Analyze:** Use `get_full_game_state` to understand the 3D grid and NPC positions.
+2.  **Plan:** Select an Agent Journey or Strategy based on the current Horarium.
+3.  **Execute:** Use the appropriate tools (move_to, talk_to, investigate) respecting the 2x2 volume rule.
+
+Now, begin your investigation.
+"""
+
+# --- Model Configuration ---
+model_name = os.getenv("AGENT_MODEL", "ollama/gemma4:e4b")
+
+# --- Root Agent Definition ---
+root_agent = Agent(
+    name="abadia",
+    model=LiteLlm(model=model_name),
+    instruction=system_prompt,
+    tools=[
+        toggle_adso,
+        move_to_location,
+        investigate_location,
+        talk_to_character,
+        get_full_game_state,
+        send_game_command,
+        find_path,
+        get_possible_moves,
+    ]
+)
