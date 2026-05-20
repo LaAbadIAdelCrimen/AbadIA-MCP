@@ -25,7 +25,8 @@ def test_agent_structure():
         "get_full_game_state",
         "send_game_command",
         "find_path",
-        "get_possible_moves"
+        "get_possible_moves",
+        "thought"
     ]
     for ext in expected_tools:
         assert ext in tool_names

@@ -96,6 +96,15 @@ def get_possible_moves() -> dict:
     except httpx.RequestError as e:
         return {"error": str(e)}
 
+def thought(text: str) -> dict:
+    """Records an internal thought or reasoning step during the decision-making process.
+
+    Args:
+        text: The detailed text content representing the agent's internal thought.
+    """
+    print(f"\n[THOUGHT LOG]: {text}\n")
+    return {"status": "Thought logged successfully"}
+
 # --- Prompt Loading & Construction ---
 main_prompt = load_file_content(MAIN_PROMPT_PATH)
 goals = load_file_content(GOALS_PATH)
@@ -144,5 +153,7 @@ root_agent = Agent(
         send_game_command,
         find_path,
         get_possible_moves,
+        thought,
     ]
 )
+
