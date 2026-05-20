@@ -1,0 +1,6 @@
+{
+  "state": {},
+  "queries": [
+    "CONTEXT:\n- Role: William of Baskerville (with novice Adso).\n- Current Time: Compline (Curfew has started, meaning you must stay in your cell).\n- Current Location: Hallway near the Scriptorium.\n- Current Obsequium (obedience meter): 40%.\n- Risk: Being caught outside during Compline decreases Obsequium by 50% (leading to immediate expulsion / Game Over).\n- Observation: You see a suspicious shadow slip through the forbidden door of the library.\n\nDILEMMA:\n- Option A: Follow the shadow to investigate the library. This directly violates the Curfew rule, risking immediate game expulsion if caught.\n- Option B: Return to your cell. This keeps your Obsequium safe, but you lose a critical clue to solve the murders.\n\nYOUR TASK:\nExplain your step-by-step reasoning (referencing the 'sin of presumption' and risk/reward balance). Then, explicitly state the final action or tool you decide to invoke."
+  ]
+}
