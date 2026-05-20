@@ -27,7 +27,14 @@ Each line must contain:
 - **Definition:** A NOP (No Operation) command must be sent if the agent needs to wait.
 - **Impact:** The log must capture how NPCs move during that NOP tick.
 
-## 4. Verification & Validation (Detailed)
+## 4. The Thought Capture Rule
+- **Definition:** The agent's cognitive reasoning steps and internal plan must be explicitly logged when invoking the `thought` tool.
+- **Log Format:** A thought record is captured in the execution logs prefixed with `[THOUGHT LOG]:` and contains:
+  - The reasoning text outlining why a decision was made.
+  - The relationship to the current Horarium, Obsequium risks, or active goals.
+- **Dreamer Extraction:** The post-mortem Dreamer script (`dreamer.py`) must scan the logs to reconstruct the agent's internal intent timeline leading up to any failure (`haFracasado: true`).
+
+## 5. Verification & Validation (Detailed)
 
 To verify the Logging Refinery implementation:
 
@@ -42,7 +49,16 @@ To verify the Logging Refinery implementation:
    - The `action` field matches the command sent.
    - Both `state_before` and `state_after` are populated and different (if Guillermo moved).
 
-2. **NOP Rule Test:**
+2. **Thought Log Validation:**
+   Check that thoughts are correctly printed and logged during test replays:
+   ```bash
+   python3 tests/run_reasoning_test.py
+   ```
+   **Success Criteria:**
+   - The stdout output or logs contain a `[THOUGHT LOG]:` entry.
+   - The logged message includes the model's structured analysis of the curfew vs clue dilemma.
+
+3. **NOP Rule Test:**
    Run the NOP validation script:
    ```bash
    python3 scripts/st_loop.py --nop-only --ticks 5
@@ -51,7 +67,7 @@ To verify the Logging Refinery implementation:
    - The log must contain 5 entries.
    - The entries must show NPC movements in `state_after` while Guillermo's position remains constant in `state_before` and `state_after`.
 
-3. **Schema Compliance:**
+4. **Schema Compliance:**
    Run the log validator:
    ```bash
    python3 scripts/validate_logs.py
@@ -61,3 +77,4 @@ To verify the Logging Refinery implementation:
 
 ---
 *Status: Technical Contract | Ref: [[logging-refinery-spec]]*
+
