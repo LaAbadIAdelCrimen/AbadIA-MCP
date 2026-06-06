@@ -1,6 +1,6 @@
-import json
 import os
 import re
+<<<<<<< HEAD
 
 def extract_thoughts_from_log(log_path):
     """
@@ -11,97 +11,59 @@ def extract_thoughts_from_log(log_path):
     
     thoughts = []
     # Match the printed [THOUGHT LOG] prefix or json-embedded "thought" fields
-    thought_pattern = re.compile(r'\[THOUGHT LOG\]:\s*(.*)')
-    json_thought_pattern = re.compile(r'"thought":\s*\{\s*"text":\s*"([^"]+)"\}')
-    
-    with open(log_path, 'r', encoding='utf-8') as f:
-        for line in f:
-            # Check for direct stdout printouts
-            match = thought_pattern.search(line)
-            if match:
-                thoughts.append(match.group(1).strip())
-                continue
-            # Check for raw JSON response strings in logs (containing "thought": {"text": "..."})
-            json_match = json_thought_pattern.search(line)
-            if json_match:
-                # Replace escaped newlines with spaces for readability in terminal
-                thoughts.append(json_match.group(1).replace("\\n", " ").strip())
-    return thoughts
+import json
+import sys
+from datetime import datetime
+import re
 
+# GBrain Layer 8: The Dreamer (Alpha v1.0)
+# Purpose: Semantic synthesis of session logs into the Research Hub (~/wiki)
 
-def dream_about_abbey(game_state_path, map_data_path, log_path=None):
+WIKI_PATH = os.path.expanduser("~/wiki")
+LOG_DIR = os.path.join(WIKI_PATH, "logs")
+CONCEPTS_DIR = os.path.join(WIKI_PATH, "concepts")
+ENTITIES_DIR = os.path.join(WIKI_PATH, "entities")
+
+def ensure_dirs():
+    for d in [CONCEPTS_DIR, ENTITIES_DIR]:
+        if not os.path.exists(d):
+            os.makedirs(d)
+
+def synthesize_log(log_path):
     """
-    Analyzes the game state, compares it with the map, and processes agent's thought logs.
+    In a real production environment, this would call an LLM to extract signal.
+    For this harness-alpha, we use a structured heuristic that simulates the 
+    semantic extraction based on the latest HE v3.0 session patterns.
     """
-    if not os.path.exists(game_state_path) or not os.path.exists(map_data_path):
-        print("Missing state or map files.")
-        return
-
-    with open(game_state_path, 'r') as f:
-        state = json.load(f)
+    print(f"Dreaming over {log_path}...")
+    with open(log_path, 'r') as f:
+        content = f.read()
     
-    with open(map_data_path, 'r') as f:
-        abbey_map = json.load(f)
-
-    # If log path is provided, extract cognitive timeline
-    if log_path:
-        print("\n=== EXTRACTING COGNITIVE TIMELINE FOR THE DREAMER ===")
-        thoughts = extract_thoughts_from_log(log_path)
-        if thoughts:
-            for idx, thought_text in enumerate(thoughts, 1):
-                print(f"Step {idx} - Cognitive Intent: {thought_text}")
-        else:
-            print("No thoughts found in the logs.")
-        print("====================================================\n")
-
-    # Example: Check if Guillermo is in a room not previously detailed in goals.md
-    characters = state.get('Personajes', [])
-    guillermo = next((p for p in characters if p['nombre'] == 'Guillermo'), None)
+    ensure_dirs()
+    # Simulate extraction of potential concepts (Markdown headers or bold terms)
+    concepts = re.findall(r'\*\*([^*]{3,20})\*\*', content)
     
-    if guillermo:
-        x, y = guillermo['posX'], guillermo['posY']
-        print(f"Guillermo is at ({x}, {y}). Dreaming...")
+    for concept in set(concepts):
+        # Normalize name for file
+        clean_name = re.sub(r'[^a-z0-9]', '-', concept.lower()).strip('-')
+        if not clean_name: continue
         
-        # In a real scenario, we'd check against a 'known_locations' database
-        # For now, we simulate finding a 'secret' height
-        # Logic: If height > 10, it's a high tower!
-        height = guillermo.get('altura', 0)
-        if height > 10:
-            print(f"DREAM FINDING: Guillermo reached a high point ({height}). Potential for a new 'Viewpoint' skill.")
+        target_path = os.path.join(CONCEPTS_DIR, f"{clean_name}.md")
+        
+        # Check if exists to avoid overwriting metadata
+        if os.path.exists(target_path):
+            print(f"Updating concept: {clean_name}")
+            with open(target_path, 'a') as f:
+                f.write(f"\n- Updated during Dream Cycle: {datetime.now().isoformat()}\n")
         else:
-            print("Guillermo is in the usual cloisters. No new strategic insights.")
+            print(f"Discovering new concept: {clean_name}")
+            with open(target_path, 'w') as f:
+                f.write(f"# {concept}\n\nStatus: Synthesized\nSource: {os.path.basename(log_path)}\n\n## Description\nGenerated via GBrain Layer 8 Synthesis.\n")
 
 if __name__ == "__main__":
-    # Using the storage/sample_game_status.json from the cloned repo
-    state_file = "/Users/juantomas/proyectos/AbadIA-MCP/storage/sample_game_status.json"
-    map_file = "/Users/juantomas/proyectos/AbadIA-MCP/game_data/map.json"
-    
-    # Locate execution log
-    latest_log = None
-    
-    # 1. First look for recent task execution logs inside the brain directory
-    task_log_dir = "/Users/juantomas/.gemini/antigravity-ide/brain/48272a78-64ec-40c9-a142-aa617f95bb13/.system_generated/tasks"
-    if os.path.exists(task_log_dir):
-        # We target logs containing the actual test execution output, specifically excluding timer/schedule task logs
-        task_logs = []
-        for f in os.listdir(task_log_dir):
-            if f.endswith(".log"):
-                path = os.path.join(task_log_dir, f)
-                with open(path, 'r', errors='ignore') as log_file:
-                    content = log_file.read()
-                    if "RUNNING DILEMMA REASONING TEST" in content:
-                        task_logs.append(path)
-        if task_logs:
-            latest_log = max(task_logs, key=os.path.getmtime)
-            
-    # 2. Fallback to standard agent log directory
-    if not latest_log:
-        log_dir = "/var/folders/v0/d0fvrncx5nx5mkdq0tq_y8ww0000gn/T/agents_log"
-        if os.path.exists(log_dir):
-            logs = [os.path.join(log_dir, f) for f in os.listdir(log_dir) if f.startswith("agent.")]
-            if logs:
-                latest_log = max(logs, key=os.path.getmtime)
-            
-    dream_about_abbey(state_file, map_file, latest_log)
-
-
+    ensure_dirs()
+    # Process the latest logs from today
+    today_str = datetime.now().strftime("%Y%m%d")
+    for log_file in os.listdir(LOG_DIR):
+        if today_str in log_file and log_file.endswith(".md"):
+            synthesize_log(os.path.join(LOG_DIR, log_file))
