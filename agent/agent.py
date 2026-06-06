@@ -1,7 +1,13 @@
 import os
 import httpx
+import litellm
 from google.adk.agents import Agent
 from google.adk.models.lite_llm import LiteLlm
+
+# Disable LiteLLM telemetry and remote model cost mapping for offline/local execution
+litellm.telemetry = False
+litellm.local_model_cost_map = True
+
 
 # --- Configuration ---
 MCP_SERVER_URL = os.getenv("MCP_SERVER_URL", "http://localhost:8000")
