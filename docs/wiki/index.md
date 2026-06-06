@@ -7,6 +7,8 @@ Welcome to the central knowledge base of the **AbadIA** project. This wiki follo
 - [[monastic-dreamer]]: How the agent learns while "sleeping" via log analysis.
 - [[agent-sovereignty]]: Why the arnés rules the model, not the other way around.
 - [[agent-ux-methodology]]: User Personas & Journeys applied to Autonomous Agents.
+- [[ralph-loop-standard]]: El Bucle Ralph de César Gallego (Stateless Engineering).
+- [[anthropic-ant-cli]]: Uso de la herramienta técnica de Anthropic para Ralph Loops.
 
 ## 2. Lore & Literature
 - [[the-name-of-the-rose]]: Comparisons between Umberto Eco's book and the game's implementation.
