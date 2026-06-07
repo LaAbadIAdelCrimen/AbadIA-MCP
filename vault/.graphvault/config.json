@@ -1,0 +1,70 @@
+{
+  "schema_version": 1,
+  "project": "AbadIA-MCP",
+  "vault_root": ".",
+  "settings": {
+    "token_budget": 2000,
+    "required_frontmatter": [
+      "type",
+      "load_tier",
+      "schema_version"
+    ],
+    "glossary": "glossary/terms.md"
+  },
+  "repos": [
+    {
+      "name": "server-core",
+      "source": "server",
+      "source_kind": "path",
+      "kind": "subdir",
+      "stack": "python",
+      "phase": "done",
+      "last_sync_commit": "00295fe"
+    },
+    {
+      "name": "server-map",
+      "source": "server",
+      "source_kind": "path",
+      "kind": "subdir",
+      "stack": "python",
+      "phase": "done",
+      "last_sync_commit": "00295fe"
+    },
+    {
+      "name": "agent",
+      "source": "agent",
+      "source_kind": "path",
+      "kind": "subdir",
+      "stack": "python",
+      "phase": "done",
+      "last_sync_commit": "9eace52"
+    },
+    {
+      "name": "scripts",
+      "source": "scripts",
+      "source_kind": "path",
+      "kind": "subdir",
+      "stack": "python",
+      "phase": "done",
+      "last_sync_commit": "9eace52"
+    },
+    {
+      "name": "tests",
+      "source": "tests",
+      "source_kind": "path",
+      "kind": "subdir",
+      "stack": "python",
+      "phase": "done",
+      "last_sync_commit": "9eace52"
+    },
+    {
+      "name": "docs",
+      "source": "docs",
+      "source_kind": "path",
+      "kind": "subdir",
+      "stack": "generic",
+      "phase": "done",
+      "last_sync_commit": "9eace52"
+    }
+  ]
+}

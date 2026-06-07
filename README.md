@@ -36,6 +36,7 @@ This project implements an AI agent that plays and solves the classic video game
 - **Technical Specs:** See [docs/SPECS.md](docs/SPECS.md) for API, movement, and data models.
 - **Project Wiki:** See [docs/wiki/index.md](docs/wiki/index.md) for game lore, HE v3 concepts, and research.
 - **Developer Guidelines:** See `docs/mcp_server_guidelines.md`.
+- **Deepwiki Harness:** See [docs/harness/ralph-graph-vault-workflow.md](docs/harness/ralph-graph-vault-workflow.md) — how we install `/ralph` + Graph Vault and run the loop to build the deepwiki.
 
 ## License
 Distributed under the MIT License.

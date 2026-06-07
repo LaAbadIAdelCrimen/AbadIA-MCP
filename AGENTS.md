@@ -54,6 +54,7 @@ To ensure HE validation, all documentation must follow this schema:
   - **Osmani Block (21+ Skills):** Located in `.hermes/skills/osmani/`. These are the mandatory engineering workflows.
   - **Project Skills:** Local logic validators and sensors.
   - **Action:** Agents MUST load these skills (e.g., using `skill_view`) to handle project-specific workflows like `skillify`.
+- **Unattended Deepwiki Harness:** The Ralph loop + Graph Vault workflow (install, vault generation, `/ralph fase0` tuning, `ralph-loop.sh` execution) is documented in [docs/harness/ralph-graph-vault-workflow.md](docs/harness/ralph-graph-vault-workflow.md). Load it before driving an autonomous documentation loop.
 
 ## 6. Atomic Teaching Protocol
 No task is "Done" until the educational artifacts are generated:
