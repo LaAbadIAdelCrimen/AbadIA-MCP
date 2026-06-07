@@ -12,6 +12,8 @@ This directory contains the historical record of architectural decisions for the
 | [[004-mcp-server-spec]] | MCP Server as the Monastic Action Layer | Accepted |
 | [[005-st-loop-engine]] | Autonomous Planning Engine (ST-Loop) | Proposed |
 | [[006-experiential-harness]] | Multisensory Sensors and Evolutive Learning | Accepted |
+| [[011-monastic-rule-induction]] | Monastic Rule Induction | Accepted |
+| [[012-uv-venv-python-tooling]] | Python Tooling — `uv` over a local `.venv` | Accepted |
 
 ---
 *Identity: Decision Traceability | Ref: [[adr-index]]*

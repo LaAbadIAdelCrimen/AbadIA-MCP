@@ -48,6 +48,7 @@ To ensure HE validation, all documentation must follow this schema:
 - **Relation:** Must reference the Spec ID it implements (e.g., `Ref: [[persistence-harness]]`).
 
 ## 5. Toolchain & Interaction
+- **Python environment (MANDATORY):** All Python env/dependency operations use **`uv`** over a single repo-root **`.venv`** — `uv venv .venv`, `uv pip install -r requirements.txt`, `uv run pytest`, `uv run python server/main.py`. **Never** use bare `pip`/`python -m venv` or a global interpreter. See [[012-uv-venv-python-tooling]] (`docs/adrs/012-uv-venv-python-tooling.md`).
 - **Primary Interface:** `gemini-cli` + `antigravity`.
 - **Memory:** `antigravity` (Honcho) captures the "Dreamer" state.
 - **Skills:** This repository contains local skills in `.hermes/skills/`.
