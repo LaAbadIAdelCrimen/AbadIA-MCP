@@ -1,6 +1,8 @@
 from fastmcp import FastMCP, Image
 from ctypes import cdll, c_bool, c_int, c_char_p, c_size_t, create_string_buffer, sizeof, POINTER
 import json
+import os
+import re
 import struct
 import zlib
 from typing import Annotated, List
@@ -196,6 +198,8 @@ OBJETOS = [(0x80, "libro"), (0x40, "guantes"), (0x20, "gafas"),
            (0x10, "pergamino"), (0x08, "llave 1"), (0x04, "llave 2")]
 # Avanzar una casilla cuesta 2 pasos: un paso suelto sin moverse no es un choque
 PASOS_SIN_MOVERSE = 3
+PARTIDAS = os.environ.get("ABADIA_PARTIDAS", os.path.expanduser("~/partidas-abadia"))
+NOMBRE_VALIDO = re.compile(r"[A-Za-z0-9_-]{1,40}")
 
 
 def _personaje(estado, nombre):
@@ -292,6 +296,44 @@ def pulsar(
         if motivo != "completado":
             break
     return {"pasos": pasos, "motivo": motivo, **_marcador(estado, nuevas)}
+
+
+def _ruta_partida(nombre):
+    if not NOMBRE_VALIDO.fullmatch(nombre):
+        raise ValueError("nombre no válido: usa solo letras sin acentos, números, guion y guion bajo (máximo 40)")
+    return os.path.join(PARTIDAS, nombre + ".save")
+
+
+@mcp.tool()
+def guardar_partida(nombre: Annotated[str, Field(description="Letras, números, guion y guion bajo")]) -> dict:
+    """Guarda la partida. Si ya existía ese nombre, la anterior queda como copia en <nombre>.save.anterior."""
+    ruta = _ruta_partida(nombre)
+    datos = libAbadIA.save()
+    if b"// dia" not in datos[:20]:
+        return {"error": "el juego no ha podido generar la partida"}
+    os.makedirs(PARTIDAS, exist_ok=True)
+    with open(ruta + ".tmp", "wb") as f:
+        f.write(datos)
+    if os.path.exists(ruta):
+        os.replace(ruta, ruta + ".anterior")
+    os.replace(ruta + ".tmp", ruta)
+    return {"guardada": nombre}
+
+
+@mcp.tool()
+def cargar_partida(nombre: Annotated[str, Field(description="Nombre usado al guardar")]) -> dict:
+    """Carga una partida guardada; la partida en curso se pierde si no se ha guardado antes."""
+    ruta = _ruta_partida(nombre)
+    if not os.path.isfile(ruta):
+        hay = sorted(f[:-5] for f in os.listdir(PARTIDAS) if f.endswith(".save")) if os.path.isdir(PARTIDAS) else []
+        return {"error": "no existe esa partida", "disponibles": hay}
+    with open(ruta, "rb") as f:
+        datos = f.read()
+    actual = libAbadIA.save()
+    if not libAbadIA.load(datos):
+        libAbadIA.load(actual)  # fichero dañado: se recupera la partida en curso
+        return {"error": "el fichero está dañado; sigue la partida en curso"}
+    return {"cargada": nombre}
 
 
 if __name__ == "__main__":
