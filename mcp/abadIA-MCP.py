@@ -179,6 +179,51 @@ def step(controles: Annotated[List[int], Field(description="Lista de 70 controle
 
 # --- Herramientas para jugar viendo solo lo que ve un humano ---
 
+TECLAS = {
+    "arriba": [P1_UP],            # Guillermo avanza
+    "izquierda": [P1_LEFT],       # Guillermo gira a su izquierda
+    "derecha": [P1_RIGHT],        # Guillermo gira a su derecha
+    "abajo": [P1_DOWN],           # Adso avanza en la orientación de Guillermo
+    "espacio": [P1_BUTTON1],      # deja un objeto; tras morir, empieza otra partida
+    "s": [KEYBOARD_S],            # sí, a la pregunta de dormir
+    "n": [KEYBOARD_N],            # no, a la pregunta de dormir
+    "qr": [KEYBOARD_Q, KEYBOARD_R],
+    "nada": [],
+}
+MOMENTOS = ["NOCHE", "PRIMA", "TERCIA", "SEXTA", "NONA", "VISPERAS", "COMPLETAS"]
+# Los 6 huecos del marcador (Marcador::dibujaObjetos)
+OBJETOS = [(0x80, "libro"), (0x40, "guantes"), (0x20, "gafas"),
+           (0x10, "pergamino"), (0x08, "llave 1"), (0x04, "llave 2")]
+# Avanzar una casilla cuesta 2 pasos: un paso suelto sin moverse no es un choque
+PASOS_SIN_MOVERSE = 3
+
+
+def _personaje(estado, nombre):
+    for p in estado["Personajes"]:
+        if p["nombre"] == nombre:
+            return p
+    return None
+
+
+def _posicion(estado, nombre):
+    p = _personaje(estado, nombre)
+    return p and (p["posX"], p["posY"], p["altura"])
+
+
+def _marcador(estado, frases):
+    guillermo = _personaje(estado, "Guillermo")
+    bits = guillermo["objetos"] if guillermo else 0
+    if not frases and estado["estado_scroll"] == "activo" and estado["frases"]:
+        frases = [libAbadIA.frase(estado["frases"][0])]
+    return {
+        "frase": " / ".join(f for f in frases if f) or None,
+        "dia": estado["dia"],
+        "momento": MOMENTOS[estado["momentoDia"]],
+        "obsequium": estado["obsequium"],
+        "objetos": [nombre for bit, nombre in OBJETOS if bits & bit],
+    }
+
+
 @mcp.tool()
 def ver_pantalla() -> Image:
     """Devuelve la pantalla actual del juego como imagen, sin avanzar la simulación."""
@@ -200,6 +245,53 @@ def ver_pantalla() -> Image:
            + trozo(b"IDAT", zlib.compress(b"".join(filas)))
            + trozo(b"IEND", b""))
     return Image(data=png, format="png")
+
+
+@mcp.tool()
+def pulsar(
+    tecla: Annotated[str, Field(description="arriba (avanzar), izquierda, derecha (girar), abajo (mueve a Adso), espacio (dejar objeto), s, n, qr, nada (esperar)")],
+    veces: Annotated[int, Field(description="Pasos que se mantiene la tecla. Avanzar una casilla cuesta 2", ge=1, le=200)] = 1
+) -> dict:
+    """
+    Mantiene una tecla durante varios pasos. Para antes si cambia la pantalla, aparece una frase,
+    cambia el obsequium, el avance queda bloqueado o termina la partida.
+    Devuelve los pasos dados, el motivo de parada y lo que se ve en el marcador.
+    """
+    tecla = tecla.strip().lower()
+    if tecla not in TECLAS:
+        return {"error": f"tecla desconocida: {tecla}", "teclas": list(TECLAS)}
+    controles = [0] * 70
+    for indice in TECLAS[tecla]:
+        controles[indice] = 1
+    quien = {"arriba": "Guillermo", "abajo": "Adso"}.get(tecla)
+
+    antes = libAbadIA.ultimo
+    quieto = 0
+    motivo = "completado"
+    nuevas = []
+    for pasos in range(1, veces + 1):
+        estado = libAbadIA.step(controles)
+        n_antes = len(antes["frases"]) if antes else 0
+        # las frases se apilan, la más reciente primero; la frase vacía solo limpia el marcador
+        recientes = estado["frases"][:max(0, len(estado["frases"]) - n_antes)]
+        nuevas = [t for t in (libAbadIA.frase(n) for n in reversed(recientes)) if t]
+        if antes and estado["haFracasado"] != antes["haFracasado"]:
+            motivo = "fin_partida" if estado["haFracasado"] else "partida_nueva"
+        elif antes and estado["numPantalla"] != antes["numPantalla"]:
+            motivo = "cambio_pantalla"
+        elif nuevas:
+            motivo = "frase"
+        elif antes and estado["obsequium"] != antes["obsequium"]:
+            motivo = "cambio_obsequium"
+        elif quien and antes:
+            donde = _posicion(estado, quien)
+            quieto = quieto + 1 if donde and donde == _posicion(antes, quien) else 0
+            if quieto >= PASOS_SIN_MOVERSE:
+                motivo = "bloqueado"
+        antes = estado
+        if motivo != "completado":
+            break
+    return {"pasos": pasos, "motivo": motivo, **_marcador(estado, nuevas)}
 
 
 if __name__ == "__main__":
