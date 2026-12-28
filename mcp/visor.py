@@ -3,7 +3,8 @@
 
 Lee el registro de texto que deja el servidor MCP (registro-mcp.log), pulsa las
 mismas teclas en su propia copia de libAbadIA.so y lo enseña a 8,3 pasos por
-segundo, la velocidad del juego original. No toca la partida del agente.
+segundo, la velocidad del juego original. No toca la partida del agente. Debajo
+de la pantalla escribe el motivo que dio el agente para la jugada.
 
   python3 visor.py                       en vivo, desde la última partida empezada
   python3 visor.py --desde-el-principio  repite todo el registro
@@ -26,6 +27,7 @@ import time
 
 PASO = 36 / 300  # segundos: Juego::_numInterruptsPerLogicUpdate a 300 interrupciones/s
 SONIDOS = "abrir aporrear campanas cerrar coger dejar espejo final fondo inicio pasos tintineo".split()
+FRANJA = 76  # píxeles bajo la pantalla para el motivo de la jugada
 CONTINUOS = {"final", "fondo", "inicio"}  # suenan en bucle hasta que el juego los para
 # mismos índices que en abadIA-MCP.py
 TECLAS = {"arriba": [0], "izquierda": [1], "derecha": [3], "abajo": [2], "espacio": [4],
@@ -109,7 +111,12 @@ def orden(linea):
         pasos = re.search(r"\bpasos=(\d+)", r)
         if not tecla or not pasos or tecla[1].lower() not in TECLAS:
             return None
-        return pid, "pasos", TECLAS[tecla[1].lower()], int(pasos[1]), r, tecla[1].lower()
+        porque = re.search(r'\bporque=(".*")$', args)
+        try:
+            porque = json.loads(porque[1]) if porque else ""
+        except ValueError:
+            porque = ""
+        return pid, "pasos", TECLAS[tecla[1].lower()], int(pasos[1]), r, tecla[1].lower(), porque
     if nombre == "step":
         return pid, "pasos", [int(n) for n in re.findall(r"\d+", args)], 1, r, "step"
     if nombre in ("guardar_partida", "cargar_partida"):
@@ -145,15 +152,18 @@ class Partida:
         self.ultimo = None  # último estado, como en el servidor
         self.aviso = None
         self.texto = ""
+        self.porque = ""  # el último motivo que dio el agente
 
     def aplica(self, o):
         """Generador: un estado por paso."""
-        pid, que, dato, pasos, r, nombre = o
+        pid, que, dato, pasos, r, nombre, *porque = o
         if pid != self.pid:  # otro servidor: empieza una partida nueva
             if self.pid is not None:
                 self.juego.carga(self.juego.nueva)
             self.pid = pid
             self.ultimo = self.aviso = None
+        if porque and porque[0]:
+            self.porque = porque[0]
         self.texto = nombre + (" x%d" % pasos if pasos else " " + str(dato))
         if que == "guardar_partida":
             if not self.aviso:
@@ -191,6 +201,18 @@ def ultima_partida(ordenes):
         if ordenes[i][0] != ordenes[i - 1][0]:
             inicio = i
     return inicio
+
+
+def renglones(texto, mide, ancho):
+    """Parte el texto por palabras para que quepa a lo ancho."""
+    lineas = [""]
+    for palabra in texto.split():
+        junta = (lineas[-1] + " " + palabra).strip()
+        if lineas[-1] and mide(junta) > ancho:
+            lineas.append(palabra)
+        else:
+            lineas[-1] = junta
+    return lineas
 
 
 def calla_a_la_libreria():
@@ -240,7 +262,9 @@ def main():
     os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
     import pygame
     pygame.display.init()
-    ventana = pygame.display.set_mode((1280, 800), pygame.RESIZABLE)
+    ventana = pygame.display.set_mode((1280, 800 + FRANJA), pygame.RESIZABLE)
+    pygame.font.init()
+    letra = pygame.font.Font(None, 28)
     sonidos = {}
     try:
         pygame.mixer.init(22050, -16, 2, 512)
@@ -256,10 +280,13 @@ def main():
         imagen = pygame.image.frombuffer(pixeles, (640, 200), "P")
         imagen.set_palette([tuple(paleta[i:i + 3]) for i in range(0, 768, 3)])
         ancho, alto = ventana.get_size()
+        alto = max(1, alto - FRANJA)
         escala = min(ancho / 1280, alto / 800)
         w, h = int(1280 * escala), int(800 * escala)
         ventana.fill((0, 0, 0))
         ventana.blit(pygame.transform.scale(imagen, (w, h)), ((ancho - w) // 2, (alto - h) // 2))
+        for n, linea in enumerate(renglones(partida.porque, lambda t: letra.size(t)[0], ancho - 24)[:3]):
+            ventana.blit(letra.render(linea, True, (235, 225, 190)), (12, alto + 6 + n * 22))
         pygame.display.flip()
 
     sonando = set()

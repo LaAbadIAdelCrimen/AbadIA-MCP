@@ -202,6 +202,12 @@ OBJETOS = [(0x80, "libro"), (0x40, "guantes"), (0x20, "gafas"),
            (0x10, "pergamino"), (0x08, "llave 1"), (0x04, "llave 2")]
 # Avanzar una casilla cuesta 2 pasos: un paso suelto sin moverse no es un choque
 PASOS_SIN_MOVERSE = 3
+# Lo que se oye, en el orden del array "sonidos" del juego y con nombres que no digan
+# más de lo que sabría un jugador al oírlo: ni quién lo hace, ni dónde, ni qué ha cambiado
+SONIDOS = ["puerta que se abre", "golpes en una puerta", "campanas", "puerta que se cierra",
+           "coger objeto", "dejar objeto", "sonido extraño", "música de final", "música de fondo",
+           "música de inicio", "pasos", "tintineo"]
+SONIDOS_QUE_PARAN = {"golpes en una puerta", "campanas", "sonido extraño", "tintineo"}
 PARTIDAS = os.environ.get("ABADIA_PARTIDAS", os.path.expanduser("~/partidas-abadia"))
 NOMBRE_VALIDO = re.compile(r"[A-Za-z0-9_-]{1,40}")
 
@@ -216,6 +222,10 @@ def _personaje(estado, nombre):
 def _posicion(estado, nombre):
     p = _personaje(estado, nombre)
     return p and (p["posX"], p["posY"], p["altura"])
+
+
+def _se_oye(estado):
+    return [nombre for nombre, suena in zip(SONIDOS, estado["sonidos"]) if suena] if estado else []
 
 
 def _marcador(estado, frases):
@@ -243,12 +253,15 @@ def ver_pantalla() -> Image:
 @registrada
 def pulsar(
     tecla: Annotated[str, Field(description="arriba (avanzar), izquierda, derecha (girar), abajo (mueve a Adso), espacio (dejar objeto), s, n, qr, nada (esperar)")],
-    veces: Annotated[int, Field(description="Pasos que se mantiene la tecla. Avanzar una casilla cuesta 2", ge=1, le=200)] = 1
+    veces: Annotated[int, Field(description="Pasos que se mantiene la tecla. Avanzar una casilla cuesta 2", ge=1, le=200)] = 1,
+    porque: Annotated[str, Field(description="Qué buscas con esta jugada y en qué te basas, en una frase. No afecta al juego: lo lee quien sigue la partida", max_length=300)] = ""
 ) -> dict:
     """
     Mantiene una tecla durante varios pasos. Para antes si cambia la pantalla, aparece una frase,
-    cambia el obsequium, el avance queda bloqueado o termina la partida.
-    Devuelve los pasos dados, el motivo de parada y lo que se ve en el marcador.
+    cambia el obsequium, suena algo llamativo (campanas, golpes, un tintineo...), el avance queda
+    bloqueado o termina la partida.
+    Devuelve los pasos dados, el motivo de parada, los sonidos que se han oído y lo que se ve en el
+    marcador.
     """
     tecla = tecla.strip().lower()
     if tecla not in TECLAS:
@@ -262,12 +275,16 @@ def pulsar(
     quieto = 0
     motivo = "completado"
     nuevas = []
+    oidos = []
     for pasos in range(1, veces + 1):
         estado = libAbadIA.step(controles)
         n_antes = len(antes["frases"]) if antes else 0
         # las frases se apilan, la más reciente primero; la frase vacía solo limpia el marcador
         recientes = estado["frases"][:max(0, len(estado["frases"]) - n_antes)]
         nuevas = [t for t in (libAbadIA.frase(n) for n in reversed(recientes)) if t]
+        suena = _se_oye(estado)
+        oidos += [s for s in suena if s not in oidos]
+        llamativos = SONIDOS_QUE_PARAN.intersection(suena).difference(_se_oye(antes))
         if antes and estado["haFracasado"] != antes["haFracasado"]:
             motivo = "fin_partida" if estado["haFracasado"] else "partida_nueva"
         elif antes and estado["numPantalla"] != antes["numPantalla"]:
@@ -276,6 +293,8 @@ def pulsar(
             motivo = "frase"
         elif antes and estado["obsequium"] != antes["obsequium"]:
             motivo = "cambio_obsequium"
+        elif llamativos:
+            motivo = "sonido"
         elif quien and antes:
             donde = _posicion(estado, quien)
             quieto = quieto + 1 if donde and donde == _posicion(antes, quien) else 0
@@ -284,7 +303,7 @@ def pulsar(
         antes = estado
         if motivo != "completado":
             break
-    return {"pasos": pasos, "motivo": motivo, **_marcador(estado, nuevas)}
+    return {"pasos": pasos, "motivo": motivo, "sonidos": oidos, **_marcador(estado, nuevas)}
 
 
 def _ruta_partida(nombre):

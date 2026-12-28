@@ -106,7 +106,10 @@ def _a_memoria(pixeles, paleta):
 def _resumen_args(args):
     if "controles" in args:  # step: solo los controles pulsados
         return "controles=" + str([i for i, c in enumerate(args["controles"]) if c])
-    return " ".join("%s=%s" % par for par in args.items())
+    texto = " ".join("%s=%s" % par for par in args.items() if par[0] != "porque")
+    if args.get("porque"):  # al final y sin " -> ", que separa la orden de su resultado
+        texto += " porque=" + json.dumps(args["porque"].replace("->", "=>"), ensure_ascii=False)
+    return texto
 
 
 def _resumen(r):
