@@ -281,7 +281,7 @@ def main():
     letra = pygame.font.Font(None, 28)
     sonidos = {}
     try:
-        pygame.mixer.init(22050, -16, 2, 512)
+        pygame.mixer.init(22050, -16, 2, 2048)  # con 512 (23 ms) puede haber cortes en WSLg
         for i, nombre in enumerate(SONIDOS):
             ruta = os.path.join(a.sonidos, nombre + ".wav")
             if os.path.exists(ruta):
