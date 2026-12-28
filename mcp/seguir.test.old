@@ -1,0 +1,10 @@
+{"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"claude-ai","version":"0.1.0"}},"jsonrpc":"2.0","id":0}
+{"jsonrpc":"2.0","method":"notifications/initialized"}
+{  "jsonrpc": "2.0", "id": 1,"method": "tools/call","params": {"name": "ejecutar_accion","arguments": { "accion": "girar_izquierda" , "duracion": 1 }}}
+{  "jsonrpc": "2.0", "id": 1,"method": "tools/call","params": {"name": "avanzar_pasos","arguments": { "pasos": 10 }}}
+{  "jsonrpc": "2.0", "id": 1,"method": "tools/call","params": {"name": "seguir_npc_robusto","arguments": { "npc_nombre": "Abad", "distancia_min": 2 ,"max_movimientos": 1000, "distancia_max": 8 }}}
+{  "jsonrpc": "2.0", "id": 1,"method": "tools/call","params": {"name": "ejecutar_accion","arguments": { "accion": "esperar", "duracion": 60 }}}
+{  "jsonrpc": "2.0", "id": 1,"method": "tools/call","params": {"name": "seguir_npc_robusto","arguments": { "npc_nombre": "Abad", "distancia_min": 2 ,"max_movimientos": 1000, "distancia_max": 8 }}}
+
+
+

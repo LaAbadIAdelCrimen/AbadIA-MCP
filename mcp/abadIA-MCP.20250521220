@@ -1,0 +1,572 @@
+from fastmcp import FastMCP
+from ctypes import cdll,c_int,c_char_p,c_size_t,create_string_buffer,sizeof,POINTER
+import json
+import os
+from typing import Annotated, List, Optional, Dict, Any
+from pydantic import BaseModel,Field
+from datetime import datetime
+from enum import Enum
+
+# Constantes básicas (igual que antes)
+(P1_UP, P1_LEFT, P1_DOWN, P1_RIGHT, P1_BUTTON1, P1_BUTTON2,
+ P2_UP, P2_LEFT, P2_DOWN, P2_RIGHT, P2_BUTTON1, P2_BUTTON2,
+ START_1, START_2, COIN_1, COIN_2, SERVICE_1, SERVICE_2,
+ KEYBOARD_A, KEYBOARD_B, KEYBOARD_C, KEYBOARD_D, KEYBOARD_E, KEYBOARD_F,
+ KEYBOARD_G, KEYBOARD_H, KEYBOARD_I, KEYBOARD_J, KEYBOARD_K, KEYBOARD_L,
+ KEYBOARD_M, KEYBOARD_N, KEYBOARD_O, KEYBOARD_P, KEYBOARD_Q, KEYBOARD_R,
+ KEYBOARD_S, KEYBOARD_T, KEYBOARD_U, KEYBOARD_V, KEYBOARD_W, KEYBOARD_X,
+ KEYBOARD_Y, KEYBOARD_Z, KEYBOARD_0, KEYBOARD_1, KEYBOARD_2, KEYBOARD_3,
+ KEYBOARD_4, KEYBOARD_5, KEYBOARD_6, KEYBOARD_7, KEYBOARD_8, KEYBOARD_9,
+ KEYBOARD_SPACE, KEYBOARD_INTRO, KEYBOARD_SUPR,
+ FUNCTION_1, FUNCTION_2, FUNCTION_3, FUNCTION_4, FUNCTION_5, FUNCTION_6,
+ FUNCTION_7, FUNCTION_8, FUNCTION_9, FUNCTION_10, FUNCTION_11, FUNCTION_12) = range(69)
+
+Controles = c_int * 70
+
+class EstadoSeguimiento(Enum):
+    SIGUIENDO = "siguiendo"
+    REGAÑADO_ACTIVO = "regañado_activo"
+    REGAÑO_TERMINANDO = "regaño_terminando"
+    SCROLL_INFORMATIVO = "scroll_informativo"
+    NAVEGANDO_LIBRE = "navegando_libre"
+    ESPERANDO_MOVIMIENTO_NPC = "esperando_movimiento_npc"
+
+# === ANALIZADOR DE CAMBIOS (SIN EVENTOS MÁGICOS) ===
+
+class AnalizadorEstados:
+    """
+    Analiza cambios entre estados como lo haría un jugador humano:
+    comparando lo que ve ahora vs lo que vio antes
+    """
+    def __init__(self):
+        self.estado_anterior = None
+        self.frases_anteriores = []
+        self.posiciones_anteriores = {}
+        self.pantalla_anterior = None
+        
+    def analizar_cambios(self, estado_actual):
+        """
+        Analiza qué cambió desde el último estado, como lo haría un humano
+        observando la pantalla
+        """
+        cambios = {
+            "frases_nuevas": [],
+            "frases_desaparecidas": [],
+            "npcs_que_se_movieron": [],
+            "cambio_pantalla": False,
+            "scroll_estado": estado_actual.get("estado_scroll", "sin_texto")
+        }
+        
+        if self.estado_anterior is None:
+            # Primera vez, guardar estado y no reportar cambios
+            self._guardar_estado_actual(estado_actual)
+            return cambios
+        
+        # Analizar frases (como un humano viendo el marcador de texto)
+        frases_actuales = estado_actual.get("frases", [])
+        
+        for frase in frases_actuales:
+            if frase not in self.frases_anteriores:
+                cambios["frases_nuevas"].append(frase)
+        
+        for frase in self.frases_anteriores:
+            if frase not in frases_actuales:
+                cambios["frases_desaparecidas"].append(frase)
+        
+        # Analizar movimiento de NPCs (como un humano viendo la pantalla)
+        personajes_actuales = estado_actual.get("Personajes", estado_actual.get("personajes", []))
+        
+        for personaje in personajes_actuales:
+            nombre = personaje["nombre"]
+            pos_actual = (personaje["posX"], personaje["posY"])
+            
+            if nombre in self.posiciones_anteriores:
+                pos_anterior = self.posiciones_anteriores[nombre]
+                if pos_anterior != pos_actual:
+                    cambios["npcs_que_se_movieron"].append({
+                        "nombre": nombre,
+                        "desde": pos_anterior,
+                        "hasta": pos_actual
+                    })
+        
+        # Analizar cambio de pantalla
+        pantalla_actual = estado_actual.get("numPantalla")
+        if self.pantalla_anterior and pantalla_actual != self.pantalla_anterior:
+            cambios["cambio_pantalla"] = True
+        
+        # Guardar estado actual para la próxima comparación
+        self._guardar_estado_actual(estado_actual)
+        
+        return cambios
+    
+    def _guardar_estado_actual(self, estado):
+        """Guarda el estado actual para comparación futura"""
+        self.estado_anterior = estado
+        self.frases_anteriores = estado.get("frases", []).copy()
+        self.pantalla_anterior = estado.get("numPantalla")
+        
+        # Guardar posiciones de personajes
+        personajes = estado.get("Personajes", estado.get("personajes", []))
+        self.posiciones_anteriores = {
+            p["nombre"]: (p["posX"], p["posY"]) for p in personajes
+        }
+
+# === GESTOR DE SEGUIMIENTO INTELIGENTE ===
+
+class GestorSeguimiento:
+    """
+    Gestor que mantiene estado y toma decisiones inteligentes
+    basándose en análisis de cambios (no eventos mágicos)
+    """
+    def __init__(self):
+        self.analizador = AnalizadorEstados()
+        self.estado_seguimiento = EstadoSeguimiento.NAVEGANDO_LIBRE
+        self.ciclos_en_estado = 0
+        self.objetivo_npc = None
+        self.razon_ultima_transicion = "inicio"
+        
+        # Historial para debugging
+        self.historial_estados = []
+        self.historial_decisiones = []
+        
+    def analizar_y_decidir_accion(self, estado_actual):
+        """
+        Analiza el estado actual y decide qué acción tomar,
+        como lo haría un jugador humano inteligente
+        """
+        # Analizar cambios desde el último estado
+        cambios = self.analizador.analizar_cambios(estado_actual)
+        
+        # Incrementar ciclos en estado actual
+        self.ciclos_en_estado += 1
+        
+        # Decidir nueva acción basándose en cambios detectados
+        accion_decidida = self._decidir_accion_inteligente(estado_actual, cambios)
+        
+        # Guardar para debugging
+        self.historial_decisiones.append({
+            "ciclo": len(self.historial_decisiones),
+            "estado_seguimiento": self.estado_seguimiento.value,
+            "cambios_detectados": cambios,
+            "accion_decidida": accion_decidida,
+            "razon": accion_decidida.get("razon", "no_especificada")
+        })
+        
+        return accion_decidida
+    
+    def _decidir_accion_inteligente(self, estado, cambios):
+        """
+        Lógica de decisión inteligente basada en el estado actual
+        y los cambios detectados
+        """
+        
+        # PRIORIDAD 1: Reaccionar a frases nuevas de regaño
+        if 8 in cambios["frases_nuevas"]:  # "OS ORDENO QUE VENGAIS"
+            self._cambiar_estado(EstadoSeguimiento.REGAÑADO_ACTIVO, "regaño_detectado")
+            return {
+                "tipo": "esperar",
+                "razon": "regaño_iniciado_debe_esperar",
+                "ciclos": 1
+            }
+        
+        # PRIORIDAD 2: Detectar fin de regaño
+        if (self.estado_seguimiento == EstadoSeguimiento.REGAÑADO_ACTIVO and 
+            8 in cambios["frases_desaparecidas"]):
+            self._cambiar_estado(EstadoSeguimiento.REGAÑO_TERMINANDO, "regaño_terminando")
+            return {
+                "tipo": "esperar",
+                "razon": "regaño_terminando_esperar_estabilidad",
+                "ciclos": 3
+            }
+        
+        # PRIORIDAD 3: Reaccionar a frases informativas nuevas
+        if any(frase in [1, 2] for frase in cambios["frases_nuevas"]):
+            self._cambiar_estado(EstadoSeguimiento.SCROLL_INFORMATIVO, "frase_informativa")
+            return {
+                "tipo": "esperar_scroll",
+                "razon": "nueva_informacion_debe_procesar",
+                "estado_scroll": cambios["scroll_estado"]
+            }
+        
+        # PRIORIDAD 4: Gestionar estados actuales
+        
+        if self.estado_seguimiento == EstadoSeguimiento.REGAÑADO_ACTIVO:
+            # Seguir esperando durante regaño activo
+            if self.ciclos_en_estado > 20:  # Timeout de seguridad
+                return {
+                    "tipo": "limpiar_dump",
+                    "razon": "regaño_muy_largo_limpiar_forzado"
+                }
+            return {
+                "tipo": "esperar",
+                "razon": "regaño_activo_continuar_esperando",
+                "ciclos": 1
+            }
+        
+        elif self.estado_seguimiento == EstadoSeguimiento.SCROLL_INFORMATIVO:
+            # Esperar durante scroll de información
+            if cambios["scroll_estado"] == "terminado" or self.ciclos_en_estado > 25:
+                self._cambiar_estado(EstadoSeguimiento.SIGUIENDO, "scroll_completado")
+                return {
+                    "tipo": "seguir_npc",
+                    "razon": "scroll_terminado_reanudar_seguimiento"
+                }
+            return {
+                "tipo": "esperar",
+                "razon": "scroll_informativo_en_progreso",
+                "ciclos": 1
+            }
+        
+        elif self.estado_seguimiento == EstadoSeguimiento.REGAÑO_TERMINANDO:
+            # Transición después de regaño
+            if self.ciclos_en_estado >= 3:
+                self._cambiar_estado(EstadoSeguimiento.SIGUIENDO, "regaño_completamente_terminado")
+            return {
+                "tipo": "seguir_npc",
+                "razon": "regaño_terminado_reanudar_seguimiento"
+            }
+        
+        # PRIORIDAD 5: Seguimiento activo
+        elif self.estado_seguimiento in [EstadoSeguimiento.SIGUIENDO, EstadoSeguimiento.NAVEGANDO_LIBRE]:
+            
+            # Verificar si hay NPC objetivo y está presente
+            if self.objetivo_npc:
+                npc_encontrado = self._buscar_npc_en_estado(estado, self.objetivo_npc)
+                if npc_encontrado:
+                    return self._calcular_movimiento_seguimiento(estado, npc_encontrado)
+                else:
+                    return {
+                        "tipo": "esperar",
+                        "razon": f"npc_{self.objetivo_npc}_no_encontrado",
+                        "ciclos": 2
+                    }
+            
+            # Sin objetivo específico, solo observar
+            return {
+                "tipo": "observar",
+                "razon": "sin_objetivo_solo_observar",
+                "ciclos": 1
+            }
+        
+        # ESTADO DESCONOCIDO - acción por defecto
+        return {
+            "tipo": "observar",
+            "razon": "estado_desconocido_observar_por_defecto",
+            "ciclos": 1
+        }
+    
+    def _cambiar_estado(self, nuevo_estado, razon):
+        """Cambia el estado de seguimiento"""
+        self.estado_seguimiento = nuevo_estado
+        self.ciclos_en_estado = 0
+        self.razon_ultima_transicion = razon
+    
+    def _buscar_npc_en_estado(self, estado, nombre_npc):
+        """Busca un NPC específico en el estado actual"""
+        personajes = estado.get("Personajes", estado.get("personajes", []))
+        for personaje in personajes:
+            if personaje["nombre"] == nombre_npc:
+                return personaje
+        return None
+    
+    def _calcular_movimiento_seguimiento(self, estado, npc):
+        """Calcula el movimiento necesario para seguir un NPC"""
+        # Buscar Guillermo
+        guillermo = self._buscar_npc_en_estado(estado, "Guillermo")
+        if not guillermo:
+            return {"tipo": "error", "razon": "guillermo_no_encontrado"}
+        
+        # Calcular distancia
+        dx = npc["posX"] - guillermo["posX"]
+        dy = npc["posY"] - guillermo["posY"]
+        distancia = (dx**2 + dy**2)**0.5
+        
+        # Decidir acción basándose en distancia
+        if distancia > 10:  # Muy lejos
+            if abs(dx) > abs(dy):
+                orientacion_objetivo = 0 if dx > 0 else 2  # Derecha o Izquierda
+            else:
+                orientacion_objetivo = 3 if dy > 0 else 1  # Arriba o Abajo
+            
+            return {
+                "tipo": "mover_hacia_npc",
+                "orientacion_objetivo": orientacion_objetivo,
+                "distancia_actual": round(distancia, 1),
+                "razon": f"muy_lejos_acercarse_distancia_{round(distancia, 1)}"
+            }
+        
+        elif distancia < 2:  # Muy cerca
+            return {
+                "tipo": "esperar",
+                "razon": f"muy_cerca_esperar_distancia_{round(distancia, 1)}",
+                "ciclos": 2
+            }
+        
+        else:  # Distancia óptima
+            return {
+                "tipo": "observar",
+                "razon": f"distancia_optima_{round(distancia, 1)}_observar",
+                "ciclos": 1
+            }
+
+# === CLASE ABADIA CON GESTOR INTELIGENTE ===
+
+class AbadIAInteligente(object):
+    def __init__(self):
+        self.lib = cdll.LoadLibrary('./libAbadIA.so')
+        self.lib.LibAbadIA_init()
+        self.lib.LibAbadIA_step.restype = c_char_p
+        self.lib.LibAbadIA_step.argtypes = [POINTER(c_int),c_char_p,c_size_t]
+        self.lib.LibAbadIA_save.restype = c_char_p
+        self.lib.LibAbadIA_save.argtypes = [c_char_p,c_size_t]
+        self.lib.LibAbadIA_load.argtypes = [c_char_p]
+        self.controles = Controles()
+        
+        self.gestor = GestorSeguimiento()
+
+    def step_basico(self, controles_lista=None):
+        """Step básico sin análisis"""
+        if controles_lista:
+            self.controles[:] = controles_lista
+        else:
+            self.controles = Controles()
+            
+        result = create_string_buffer(10000)
+        tmp = self.lib.LibAbadIA_step(self.controles, result, sizeof(result)).decode()
+        self.controles = Controles()
+        
+        return json.loads(tmp)
+
+    def ejecutar_ciclo_inteligente(self, objetivo_npc=None):
+        """
+        Ejecuta un ciclo completo de análisis → decisión → acción
+        """
+        # Establecer objetivo si se proporciona
+        if objetivo_npc:
+            self.gestor.objetivo_npc = objetivo_npc
+        
+        # Obtener estado actual
+        estado_actual = self.step_basico()
+        
+        # Analizar y decidir acción
+        decision = self.gestor.analizar_y_decidir_accion(estado_actual)
+        
+        # Ejecutar la acción decidida
+        estado_final = self._ejecutar_accion_decidida(decision)
+        
+        return {
+            "estado_inicial": estado_actual,
+            "decision_tomada": decision,
+            "estado_final": estado_final,
+            "estado_seguimiento": self.gestor.estado_seguimiento.value,
+            "ciclos_en_estado": self.gestor.ciclos_en_estado
+        }
+    
+    def _ejecutar_accion_decidida(self, decision):
+        """Ejecuta la acción que decidió el gestor inteligente"""
+        tipo_accion = decision.get("tipo", "observar")
+        
+        if tipo_accion == "esperar":
+            ciclos = decision.get("ciclos", 1)
+            for _ in range(ciclos):
+                estado = self.step_basico()
+            return estado
+        
+        elif tipo_accion == "limpiar_dump":
+            controles_dump = [0] * 70
+            controles_dump[KEYBOARD_D] = 1
+            return self.step_basico(controles_dump)
+        
+        elif tipo_accion == "mover_hacia_npc":
+            # Primer paso: girar hacia orientación objetivo
+            orientacion_objetivo = decision.get("orientacion_objetivo", 0)
+            estado_giro = self._girar_hacia_orientacion(orientacion_objetivo)
+            
+            # Segundo paso: avanzar
+            controles_avance = [0] * 70
+            controles_avance[P1_UP] = 1
+            return self.step_basico(controles_avance)
+        
+        elif tipo_accion == "observar":
+            ciclos = decision.get("ciclos", 1)
+            for _ in range(ciclos):
+                estado = self.step_basico()
+            return estado
+        
+        else:
+            # Acción desconocida, solo observar
+            return self.step_basico()
+    
+    def _girar_hacia_orientacion(self, orientacion_objetivo):
+        """Gira hacia una orientación específica"""
+        # Obtener orientación actual de Guillermo
+        estado_actual = self.step_basico()
+        guillermo = None
+        
+        for personaje in estado_actual.get("Personajes", estado_actual.get("personajes", [])):
+            if personaje["nombre"] == "Guillermo":
+                guillermo = personaje
+                break
+        
+        if not guillermo:
+            return estado_actual
+        
+        orientacion_actual = guillermo["orientacion"]
+        
+        if orientacion_actual == orientacion_objetivo:
+            return estado_actual  # Ya está en la orientación correcta
+        
+        # Calcular dirección de giro más eficiente
+        diff = (orientacion_objetivo - orientacion_actual) % 4
+        
+        controles_giro = [0] * 70
+        if diff <= 2:
+            controles_giro[P1_RIGHT] = 1  # Girar derecha
+        else:
+            controles_giro[P1_LEFT] = 1   # Girar izquierda
+        
+        return self.step_basico(controles_giro)
+
+# Instancia global
+libAbadIA = AbadIAInteligente()
+
+# Servidor MCP
+mcp = FastMCP(name="MCP Abadía v7 - Inteligente Sin Eventos Mágicos", 
+             instructions="Servidor MCP que analiza cambios como un humano y toma decisiones inteligentes")
+
+# === FUNCIONES MCP DE ALTO NIVEL ===
+
+@mcp.tool()
+def seguir_npc_completo(
+    npc_nombre: Annotated[str, Field(description="Nombre del NPC a seguir (ej: 'Abad')")],
+    max_ciclos: Annotated[int, Field(description="Máximo número de ciclos a ejecutar")] = 100
+) -> dict:
+    """
+    Sigue a un NPC de forma completamente inteligente, gestionando automáticamente
+    regaños, scroll de texto, navegación, etc. hasta llegar a un estado estable.
+    """
+    resultados = {
+        "inicio": datetime.now().isoformat(),
+        "npc_objetivo": npc_nombre,
+        "ciclos_ejecutados": 0,
+        "estados_visitados": [],
+        "decisiones_tomadas": [],
+        "razon_parada": "no_iniciado",
+        "exito": False
+    }
+    
+    # Establecer objetivo en el gestor
+    libAbadIA.gestor.objetivo_npc = npc_nombre
+    libAbadIA.gestor._cambiar_estado(EstadoSeguimiento.SIGUIENDO, f"inicio_seguimiento_{npc_nombre}")
+    
+    for ciclo in range(max_ciclos):
+        # Ejecutar un ciclo inteligente completo
+        resultado_ciclo = libAbadIA.ejecutar_ciclo_inteligente(npc_nombre)
+        
+        resultados["ciclos_ejecutados"] = ciclo + 1
+        resultados["estados_visitados"].append(resultado_ciclo["estado_seguimiento"])
+        resultados["decisiones_tomadas"].append(resultado_ciclo["decision_tomada"])
+        
+        # Verificar condiciones de parada
+        decision = resultado_ciclo["decision_tomada"]
+        
+        # Parar si cambió de pantalla y estamos estables
+        cambios = libAbadIA.gestor.analizador.analizar_cambios(resultado_ciclo["estado_final"])
+        if cambios["cambio_pantalla"]:
+            # Esperar un poco para estabilidad
+            if libAbadIA.gestor.ciclos_en_estado > 5:
+                resultados["razon_parada"] = "cambio_pantalla_estable"
+                resultados["exito"] = True
+                break
+        
+        # Parar si estamos en seguimiento estable por mucho tiempo
+        if (libAbadIA.gestor.estado_seguimiento == EstadoSeguimiento.SIGUIENDO and 
+            libAbadIA.gestor.ciclos_en_estado > 15):
+            resultados["razon_parada"] = "seguimiento_estable_prolongado"
+            resultados["exito"] = True
+            break
+        
+        # Parar si hay error o NPC no encontrado repetidamente
+        if "npc_no_encontrado" in decision.get("razon", ""):
+            if ciclo > 5:  # Dar algunas oportunidades
+                resultados["razon_parada"] = "npc_perdido_definitivamente"
+                break
+    
+    if ciclo >= max_ciclos - 1:
+        resultados["razon_parada"] = "max_ciclos_alcanzado"
+    
+    resultados["fin"] = datetime.now().isoformat()
+    resultados["estado_final"] = libAbadIA.step_basico()
+    resultados["resumen_decisiones"] = libAbadIA.gestor.historial_decisiones[-10:]  # Últimas 10
+    
+    return resultados
+
+@mcp.tool()
+def obtener_estado_inteligente() -> dict:
+    """Obtiene el estado actual con análisis inteligente incluido"""
+    # Ejecutar un ciclo de análisis
+    resultado_ciclo = libAbadIA.ejecutar_ciclo_inteligente()
+    
+    return {
+        "estado_juego": resultado_ciclo["estado_final"],
+        "estado_seguimiento": resultado_ciclo["estado_seguimiento"],
+        "ciclos_en_estado": resultado_ciclo["ciclos_en_estado"],
+        "decision_recomendada": resultado_ciclo["decision_tomada"],
+        "objetivo_actual": libAbadIA.gestor.objetivo_npc,
+        "ultimas_decisiones": libAbadIA.gestor.historial_decisiones[-3:]
+    }
+
+@mcp.tool()
+def ejecutar_comando_alto_nivel(
+    comando: Annotated[str, Field(description="'seguir_abad', 'navegar_libre', 'resetear_gestor'")]
+) -> dict:
+    """Comandos de muy alto nivel que ejecutan secuencias completas"""
+    
+    if comando == "seguir_abad":
+        return seguir_npc_completo("Abad", max_ciclos=120)
+    
+    elif comando == "navegar_libre":
+        # Navegar libremente hasta encontrar algo interesante
+        libAbadIA.gestor.objetivo_npc = None
+        libAbadIA.gestor._cambiar_estado(EstadoSeguimiento.NAVEGANDO_LIBRE, "navegacion_libre_iniciada")
+        
+        # Ejecutar algunos ciclos de navegación libre
+        for _ in range(20):
+            resultado = libAbadIA.ejecutar_ciclo_inteligente()
+            # Parar si algo interesante sucede
+            if resultado["decision_tomada"].get("tipo") != "observar":
+                break
+        
+        return {
+            "comando": comando,
+            "resultado": "navegacion_libre_completada",
+            "estado_final": libAbadIA.step_basico()
+        }
+    
+    elif comando == "resetear_gestor":
+        libAbadIA.gestor = GestorSeguimiento()
+        return {
+            "comando": comando,
+            "resultado": "gestor_reseteado",
+            "estado_actual": libAbadIA.step_basico()
+        }
+    
+    else:
+        return {"error": f"Comando '{comando}' no reconocido"}
+
+# === FUNCIONES DE COMPATIBILIDAD ===
+
+@mcp.tool()
+def step(controles: Annotated[List[int], Field(description="Lista de 70 controles")]) -> dict:
+    """Función step básica para compatibilidad"""
+    return libAbadIA.step_basico(controles)
+
+@mcp.tool()
+def limpiar_frases_dump() -> dict:
+    """Ejecuta DUMP para limpiar frases"""
+    controles_dump = [0] * 70
+    controles_dump[KEYBOARD_D] = 1
+    return libAbadIA.step_basico(controles_dump)
+
+if __name__ == "__main__":
+    mcp.run()
