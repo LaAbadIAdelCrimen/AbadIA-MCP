@@ -268,12 +268,15 @@ def pulsar(
     Mantiene una tecla durante varios pasos. Para antes si cambia la pantalla, aparece una frase,
     cambia el obsequium, suena algo llamativo (campanas, golpes, un tintineo...), el avance queda
     bloqueado o termina la partida.
+    Si la partida ha terminado no mueve nada: hay que cargar una partida o pulsar espacio.
     Devuelve los pasos dados, el motivo de parada, los sonidos que se han oído y lo que se ve en el
     marcador.
     """
     tecla = tecla.strip().lower()
     if tecla not in TECLAS:
         return {"error": f"tecla desconocida: {tecla}", "teclas": list(TECLAS)}
+    if tecla != "espacio" and libAbadIA.ultimo and libAbadIA.ultimo["haFracasado"]:
+        return {"error": "la partida ha terminado: carga una partida guardada o pulsa espacio para empezar otra"}
     controles = [0] * 70
     for indice in TECLAS[tecla]:
         controles[indice] = 1
