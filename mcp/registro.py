@@ -1,6 +1,9 @@
 """Registro en vivo de la partida, para seguirla desde fuera.
 
 - Texto: una línea por llamada en registro-mcp.log (con rotación).
+- Órdenes: el mismo texto, completo y sin rotación, en ordenes/<fecha>-<proceso>/
+  dentro de la carpeta de partidas, con las partidas que se cargan. Con esa carpeta,
+  visor.py repite la partida exacta.
 - Capturas: solo momentos clave en capturas/, y como mucho MAX_CAPTURAS en total.
 - Imagen en vivo: nunca va a disco. La última pantalla se deja sin comprimir en
   /dev/shm (memoria) y una página en http://localhost:4477/ la convierte a PNG
@@ -13,6 +16,8 @@ No escribe nunca en stdout (es el canal del protocolo MCP) y, si algo falla, el
 juego sigue. Variables de entorno:
   ABADIA_REGISTRO  carpeta del registro; vacía lo desactiva. Por defecto
                    /tmp/abadiaFB si existe
+  ABADIA_ORDENES   carpeta de las órdenes; vacía lo desactiva. Por defecto
+                   ordenes/ dentro de ABADIA_PARTIDAS
   ABADIA_VIVO      dirección:puerto de la página; vacía la desactiva. Por defecto
                    puerto 4477, accesible desde fuera solo si es un contenedor
 """
@@ -33,6 +38,11 @@ EN_CONTENEDOR = os.path.exists("/run/.containerenv") or os.path.exists("/.docker
 
 CARPETA = os.environ.get("ABADIA_REGISTRO", "/tmp/abadiaFB" if os.path.isdir("/tmp/abadiaFB") else "")
 VIVO = os.environ.get("ABADIA_VIVO", ("0.0.0.0" if EN_CONTENEDOR else "127.0.0.1") + ":4477")
+PARTIDAS = os.environ.get("ABADIA_PARTIDAS", os.path.expanduser("~/partidas-abadia"))
+ORDENES = os.environ.get("ABADIA_ORDENES", os.path.join(PARTIDAS, "ordenes"))
+if ORDENES:
+    ORDENES = os.path.join(ORDENES, "%s-%d" % (time.strftime("%Y%m%d-%H%M%S"), os.getpid()))
+fallo = None  # por qué no se han podido guardar las órdenes
 LOG = os.path.join(CARPETA, "registro-mcp.log")
 CAPTURAS = os.path.join(CARPETA, "capturas")
 MEMORIA = "/dev/shm/abadia-vivo.%d" % os.getuid()
@@ -84,6 +94,25 @@ def _anota(linea):
                 os.replace(LOG, LOG + ".1")
 
 
+def _archiva(nombre, datos, modo):
+    """Al contrario que el resto del registro, si falla se avisa a quien juega."""
+    global fallo
+    if not ORDENES:
+        return
+    try:
+        os.makedirs(ORDENES, exist_ok=True)
+        with open(os.path.join(ORDENES, nombre), modo) as f:
+            f.write(datos)
+    except FileExistsError:
+        pass  # la primera copia es la que necesita el visor: las demás salen de repetir la partida
+    except OSError as e:
+        fallo = str(e)
+
+
+def archiva_partida(nombre, datos):
+    _archiva(nombre + ".save", datos, "xb")
+
+
 def _captura(motivo, pixeles, paleta):
     os.makedirs(CAPTURAS, exist_ok=True)
     nombre = "%s-%03d-%d-%s.png" % (time.strftime("%Y%m%d-%H%M%S"), time.time() * 1000 % 1000, os.getpid(), motivo)
@@ -103,10 +132,13 @@ def _a_memoria(pixeles, paleta):
     os.replace(provisional, MEMORIA)
 
 
-def _resumen_args(args):
+def _resumen_args(args, semilla=None):
     if "controles" in args:  # step: solo los controles pulsados
-        return "controles=" + str([i for i, c in enumerate(args["controles"]) if c])
+        texto = "controles=" + str([i for i, c in enumerate(args["controles"]) if c])
+        return texto + (" semilla=%d" % semilla if semilla else "")
     texto = " ".join("%s=%s" % par for par in args.items() if par[0] != "porque")
+    if semilla:
+        texto += " semilla=%d" % semilla
     if args.get("porque"):  # al final y sin " -> ", que separa la orden de su resultado
         texto += " porque=" + json.dumps(args["porque"].replace("->", "=>"), ensure_ascii=False)
     return texto
@@ -197,8 +229,9 @@ def _intenta(f, *args):
 _dentro = False
 
 
-def registrada(pantalla):
-    """Decorador para las herramientas. `pantalla` devuelve (píxeles, paleta)."""
+def registrada(pantalla, siembra=None):
+    """Decorador para las herramientas. `pantalla` devuelve (píxeles, paleta).
+    `siembra` fija la semilla de cada orden, que se anota para poder repetirla."""
     def decora(f):
         @functools.wraps(f)
         def envuelta(*args, **kwargs):
@@ -209,6 +242,9 @@ def registrada(pantalla):
             inicio = time.time()
             r = None
             error = ""
+            semilla = int(inicio * 1000) if siembra and f.__name__ in ("pulsar", "step") else None
+            if semilla:
+                siembra(semilla)
             try:
                 r = f(*args, **kwargs)
                 return r
@@ -217,17 +253,19 @@ def registrada(pantalla):
                 raise
             finally:
                 _dentro = False
-                _intenta(_apunta, f.__name__, kwargs, r, error, time.time() - inicio, pantalla)
+                _intenta(_apunta, f.__name__, kwargs, semilla, r, error, time.time() - inicio, pantalla)
         return envuelta
     return decora
 
 
-def _apunta(nombre, kwargs, r, error, duracion, pantalla):
+def _apunta(nombre, kwargs, semilla, r, error, duracion, pantalla):
     _intenta(_sirve)
+    linea = " ".join(("%s [%d] %s %s -> %s (%.0f ms)" % (
+        time.strftime("%Y-%m-%d %H:%M:%S"), os.getpid(), nombre, _resumen_args(kwargs, semilla),
+        error or _resumen(r), duracion * 1000)).split())
+    _archiva("ordenes.txt", (linea + "\n").encode(), "ab")
     if CARPETA:
-        _intenta(_anota, " ".join(("%s [%d] %s %s -> %s (%.0f ms)" % (
-            time.strftime("%Y-%m-%d %H:%M:%S"), os.getpid(), nombre, _resumen_args(kwargs),
-            error or _resumen(r), duracion * 1000)).split()))
+        _intenta(_anota, linea)
     if nombre in ("ver_pantalla", "guardar_partida"):
         return  # no cambian la pantalla
     imagen = pantalla()

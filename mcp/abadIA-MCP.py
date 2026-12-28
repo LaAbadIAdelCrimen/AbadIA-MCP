@@ -1,5 +1,5 @@
 from fastmcp import FastMCP, Image
-from ctypes import cdll, c_bool, c_int, c_char_p, c_size_t, create_string_buffer, sizeof, POINTER
+from ctypes import cdll, c_bool, c_int, c_char_p, c_size_t, c_longlong, create_string_buffer, sizeof, POINTER
 import json
 import os
 import re
@@ -39,6 +39,12 @@ class AbadIA(object):
         self.lib.LibAbadIA_pantalla.argtypes = [c_char_p, c_char_p]
         self.lib.LibAbadIA_frase.restype = None
         self.lib.LibAbadIA_frase.argtypes = [c_int, c_char_p, c_size_t]
+        try:
+            self.lib.LibAbadIA_semilla.restype = None
+            self.lib.LibAbadIA_semilla.argtypes = [c_longlong]
+            self.semilla = self.lib.LibAbadIA_semilla
+        except AttributeError:  # librería anterior: el juego usa la hora
+            self.semilla = None
         self.ultimo = None  # último estado devuelto por step
         self.controles = Controles()
 
@@ -76,7 +82,7 @@ class AbadIA(object):
 
 # Instancia global
 libAbadIA = AbadIA()
-registrada = registro.registrada(libAbadIA.pantalla)
+registrada = registro.registrada(libAbadIA.pantalla, libAbadIA.semilla)
 
 # Servidor MCP básico
 mcp = FastMCP(name="MCP Abadía - Mínimo Funcional")
@@ -208,7 +214,7 @@ SONIDOS = ["puerta que se abre", "golpes en una puerta", "campanas", "puerta que
            "coger objeto", "dejar objeto", "sonido extraño", "música de final", "música de fondo",
            "música de inicio", "pasos", "tintineo"]
 SONIDOS_QUE_PARAN = {"golpes en una puerta", "campanas", "sonido extraño", "tintineo"}
-PARTIDAS = os.environ.get("ABADIA_PARTIDAS", os.path.expanduser("~/partidas-abadia"))
+PARTIDAS = registro.PARTIDAS
 NOMBRE_VALIDO = re.compile(r"[A-Za-z0-9_-]{1,40}")
 
 
@@ -233,7 +239,9 @@ def _marcador(estado, frases):
     bits = guillermo["objetos"] if guillermo else 0
     if not frases and estado["estado_scroll"] == "activo" and estado["frases"]:
         frases = [libAbadIA.frase(estado["frases"][0])]
+    aviso = {"aviso": "no se están guardando las órdenes: " + registro.fallo} if registro.fallo else {}
     return {
+        **aviso,
         "frase": " / ".join(f for f in frases if f) or None,
         "dia": estado["dia"],
         "momento": MOMENTOS[estado["momentoDia"]],
@@ -343,6 +351,7 @@ def cargar_partida(nombre: Annotated[str, Field(description="Nombre usado al gua
     if not libAbadIA.load(datos):
         libAbadIA.load(actual)  # fichero dañado: se recupera la partida en curso
         return {"error": "el fichero está dañado; sigue la partida en curso"}
+    registro.archiva_partida(nombre, datos)
     return {"cargada": nombre}
 
 

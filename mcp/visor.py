@@ -9,6 +9,7 @@ de la pantalla escribe el motivo que dio el agente para la jugada.
   python3 visor.py                       en vivo, desde la última partida empezada
   python3 visor.py --desde-el-principio  repite todo el registro
   python3 visor.py registro.txt          repite un registro guardado
+  python3 visor.py ordenes/20261228-.../ repite la partida exacta que guardó el servidor
 
 En vivo va con algo de retraso: el agente da veinte pasos en un instante y luego
 piensa. Si se acumulan más de --retraso segundos, acelera hasta ponerse al día.
@@ -46,6 +47,12 @@ class Juego:
         self.lib.LibAbadIA_load.restype = ctypes.c_bool
         self.lib.LibAbadIA_load.argtypes = [ctypes.c_char_p]
         self.lib.LibAbadIA_pantalla.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
+        try:
+            self.lib.LibAbadIA_semilla.restype = None
+            self.lib.LibAbadIA_semilla.argtypes = [ctypes.c_longlong]
+            self.semilla = self.lib.LibAbadIA_semilla
+        except AttributeError:
+            self.semilla = None
         self.lib.LibAbadIA_init()
         self.nueva = self.guarda()
 
@@ -106,6 +113,8 @@ def orden(linea):
     if not m or m[4].startswith("ERROR"):
         return None
     pid, nombre, args, r = m.groups()
+    semilla = re.search(r"\bsemilla=(\d+)", args)
+    semilla = int(semilla[1]) if semilla else 0
     if nombre == "pulsar":
         tecla = re.search(r"tecla=(\S+)", args)
         pasos = re.search(r"\bpasos=(\d+)", r)
@@ -116,9 +125,9 @@ def orden(linea):
             porque = json.loads(porque[1]) if porque else ""
         except ValueError:
             porque = ""
-        return pid, "pasos", TECLAS[tecla[1].lower()], int(pasos[1]), r, tecla[1].lower(), porque
+        return pid, "pasos", TECLAS[tecla[1].lower()], int(pasos[1]), r, tecla[1].lower(), semilla, porque
     if nombre == "step":
-        return pid, "pasos", [int(n) for n in re.findall(r"\d+", args)], 1, r, "step"
+        return pid, "pasos", [int(n) for n in re.findall(r"\d+", args.split("]")[0])], 1, r, "step", semilla
     if nombre in ("guardar_partida", "cargar_partida"):
         partida = re.search(r'\b(?:guardada|cargada)="([\w-]+)"', r)
         return partida and (pid, nombre, partida[1], 0, r, nombre)
@@ -156,14 +165,16 @@ class Partida:
 
     def aplica(self, o):
         """Generador: un estado por paso."""
-        pid, que, dato, pasos, r, nombre, *porque = o
+        pid, que, dato, pasos, r, nombre, *extra = o
         if pid != self.pid:  # otro servidor: empieza una partida nueva
             if self.pid is not None:
                 self.juego.carga(self.juego.nueva)
             self.pid = pid
             self.ultimo = self.aviso = None
-        if porque and porque[0]:
-            self.porque = porque[0]
+        if len(extra) > 1 and extra[1]:
+            self.porque = extra[1]
+        if extra and self.juego.semilla:
+            self.juego.semilla(extra[0])
         self.texto = nombre + (" x%d" % pasos if pasos else " " + str(dato))
         if que == "guardar_partida":
             if not self.aviso:
@@ -226,7 +237,7 @@ def calla_a_la_libreria():
 def main():
     aqui = os.path.dirname(os.path.abspath(__file__))
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("registro", nargs="?", help="registro guardado; sin él, en vivo")
+    p.add_argument("registro", nargs="?", help="registro guardado, o carpeta de órdenes; sin él, en vivo")
     p.add_argument("--vivo", default="/tmp/abadiaFB/registro-mcp.log", help="registro que se sigue en vivo")
     p.add_argument("--lib", default=os.path.join(aqui, "libAbadIA.so"))
     p.add_argument("--sonidos", default=os.path.join(aqui, "../../../VigasocoSDL/roms/abadia"), help="carpeta de los .wav")
@@ -237,6 +248,9 @@ def main():
     p.add_argument("--comprueba", action="store_true", help="sin ventana: repite el registro y dice si coincide")
     a = p.parse_args()
 
+    if a.registro and os.path.isdir(a.registro):
+        a.partidas = a.registro
+        a.registro = os.path.join(a.registro, "ordenes.txt")
     calla_a_la_libreria()
     registro = Registro(a.registro or a.vivo)
     vivo = not a.registro
