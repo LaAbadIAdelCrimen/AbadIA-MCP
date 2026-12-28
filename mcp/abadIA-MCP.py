@@ -3,10 +3,10 @@ from ctypes import cdll, c_bool, c_int, c_char_p, c_size_t, create_string_buffer
 import json
 import os
 import re
-import struct
-import zlib
 from typing import Annotated, List
 from pydantic import Field
+
+import registro
 
 # Constantes básicas
 (P1_UP, P1_LEFT, P1_DOWN, P1_RIGHT, P1_BUTTON1, P1_BUTTON2,
@@ -76,11 +76,13 @@ class AbadIA(object):
 
 # Instancia global
 libAbadIA = AbadIA()
+registrada = registro.registrada(libAbadIA.pantalla)
 
 # Servidor MCP básico
 mcp = FastMCP(name="MCP Abadía - Mínimo Funcional")
 
 @mcp.tool()
+@registrada
 def seguir_npc_completo(
     npc_nombre: Annotated[str, Field(description="Nombre del NPC a seguir")] = "Abad",
     max_ciclos: Annotated[int, Field(description="Máximo de ciclos")] = 100
@@ -165,6 +167,7 @@ def seguir_npc_completo(
     }
 
 @mcp.tool()
+@registrada
 def ejecutar_comando_alto_nivel(
     comando: Annotated[str, Field(description="'seguir_abad'")] = "seguir_abad"
 ) -> dict:
@@ -175,6 +178,7 @@ def ejecutar_comando_alto_nivel(
         return {"error": "comando no reconocido"}
 
 @mcp.tool()
+@registrada
 def step(controles: Annotated[List[int], Field(description="Lista de 70 controles")]) -> dict:
     """Step básico"""
     return libAbadIA.step(controles)
@@ -229,29 +233,14 @@ def _marcador(estado, frases):
 
 
 @mcp.tool()
+@registrada
 def ver_pantalla() -> Image:
     """Devuelve la pantalla actual del juego como imagen, sin avanzar la simulación."""
-    pixeles, paleta = libAbadIA.pantalla()
-    filas = []
-    for y in range(200):
-        fila = pixeles[y * 640:(y + 1) * 640]
-        doble = bytearray(1280)
-        doble[0::2] = fila
-        doble[1::2] = fila
-        filas.append((b"\0" + bytes(doble)) * 4)  # 640x200 -> 1280x800
-
-    def trozo(tipo, datos):
-        return struct.pack(">I", len(datos)) + tipo + datos + struct.pack(">I", zlib.crc32(tipo + datos))
-
-    png = (b"\x89PNG\r\n\x1a\n"
-           + trozo(b"IHDR", struct.pack(">IIBBBBB", 1280, 800, 8, 3, 0, 0, 0))
-           + trozo(b"PLTE", paleta)
-           + trozo(b"IDAT", zlib.compress(b"".join(filas)))
-           + trozo(b"IEND", b""))
-    return Image(data=png, format="png")
+    return Image(data=registro.png(*libAbadIA.pantalla()), format="png")
 
 
 @mcp.tool()
+@registrada
 def pulsar(
     tecla: Annotated[str, Field(description="arriba (avanzar), izquierda, derecha (girar), abajo (mueve a Adso), espacio (dejar objeto), s, n, qr, nada (esperar)")],
     veces: Annotated[int, Field(description="Pasos que se mantiene la tecla. Avanzar una casilla cuesta 2", ge=1, le=200)] = 1
@@ -305,6 +294,7 @@ def _ruta_partida(nombre):
 
 
 @mcp.tool()
+@registrada
 def guardar_partida(nombre: Annotated[str, Field(description="Letras, números, guion y guion bajo")]) -> dict:
     """Guarda la partida. Si ya existía ese nombre, la anterior queda como copia en <nombre>.save.anterior."""
     ruta = _ruta_partida(nombre)
@@ -321,6 +311,7 @@ def guardar_partida(nombre: Annotated[str, Field(description="Letras, números, 
 
 
 @mcp.tool()
+@registrada
 def cargar_partida(nombre: Annotated[str, Field(description="Nombre usado al guardar")]) -> dict:
     """Carga una partida guardada; la partida en curso se pierde si no se ha guardado antes."""
     ruta = _ruta_partida(nombre)
