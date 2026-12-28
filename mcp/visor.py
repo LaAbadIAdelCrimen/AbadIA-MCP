@@ -1,0 +1,350 @@
+#!/usr/bin/env python3
+"""Visor con ventana y sonido: repite a velocidad de juego lo que hace el agente.
+
+Lee el registro de texto que deja el servidor MCP (registro-mcp.log), pulsa las
+mismas teclas en su propia copia de libAbadIA.so y lo enseña a 8,3 pasos por
+segundo, la velocidad del juego original. No toca la partida del agente.
+
+  python3 visor.py                       en vivo, desde la última partida empezada
+  python3 visor.py --desde-el-principio  repite todo el registro
+  python3 visor.py registro.txt          repite un registro guardado
+
+En vivo va con algo de retraso: el agente da veinte pasos en un instante y luego
+piensa. Si se acumulan más de --retraso segundos, acelera hasta ponerse al día.
+
+Teclas: espacio pausa, + y - velocidad, M silencio, Esc salir.
+Necesita pygame y libAbadIA.so (compilada con Makefile.libtest).
+"""
+import argparse
+import collections
+import ctypes
+import json
+import os
+import re
+import sys
+import time
+
+PASO = 36 / 300  # segundos: Juego::_numInterruptsPerLogicUpdate a 300 interrupciones/s
+SONIDOS = "abrir aporrear campanas cerrar coger dejar espejo final fondo inicio pasos tintineo".split()
+CONTINUOS = {"final", "fondo", "inicio"}  # suenan en bucle hasta que el juego los para
+# mismos índices que en abadIA-MCP.py
+TECLAS = {"arriba": [0], "izquierda": [1], "derecha": [3], "abajo": [2], "espacio": [4],
+          "s": [36], "n": [31], "qr": [34, 35], "nada": []}
+MOMENTOS = ["NOCHE", "PRIMA", "TERCIA", "SEXTA", "NONA", "VISPERAS", "COMPLETAS"]
+LINEA = re.compile(r"^\S+ \S+ \[(\d+)\] (\w+) ?(.*?) -> (.*) \(\d+ ms\)$")
+
+
+class Juego:
+    def __init__(self, ruta):
+        self.lib = ctypes.CDLL(os.path.abspath(ruta))
+        self.lib.LibAbadIA_step.restype = ctypes.c_char_p
+        self.lib.LibAbadIA_step.argtypes = [ctypes.POINTER(ctypes.c_int), ctypes.c_char_p, ctypes.c_size_t]
+        self.lib.LibAbadIA_save.restype = ctypes.c_char_p
+        self.lib.LibAbadIA_save.argtypes = [ctypes.c_char_p, ctypes.c_size_t]
+        self.lib.LibAbadIA_load.restype = ctypes.c_bool
+        self.lib.LibAbadIA_load.argtypes = [ctypes.c_char_p]
+        self.lib.LibAbadIA_pantalla.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
+        self.lib.LibAbadIA_init()
+        self.nueva = self.guarda()
+
+    def paso(self, indices):
+        controles = (ctypes.c_int * 70)()
+        for i in indices:
+            controles[i] = 1
+        r = ctypes.create_string_buffer(65536)
+        return json.loads(self.lib.LibAbadIA_step(controles, r, len(r)).decode())
+
+    def guarda(self):
+        datos = ctypes.create_string_buffer(200000)
+        return self.lib.LibAbadIA_save(datos, len(datos))
+
+    def carga(self, datos):
+        return self.lib.LibAbadIA_load(datos)
+
+    def pantalla(self):
+        pixeles = ctypes.create_string_buffer(640 * 200)
+        paleta = ctypes.create_string_buffer(768)
+        self.lib.LibAbadIA_pantalla(pixeles, paleta)
+        return pixeles.raw, paleta.raw
+
+
+class Registro:
+    """Órdenes del registro; en vivo sigue el fichero aunque rote."""
+    def __init__(self, ruta):
+        self.ruta = ruta
+        self.f = None
+        self.resto = b""
+
+    def nuevas(self):
+        ordenes = []
+        while True:
+            if self.f is None:
+                try:
+                    self.f = open(self.ruta, "rb")
+                except FileNotFoundError:
+                    return ordenes
+            self.resto += self.f.read()
+            *lineas, self.resto = self.resto.split(b"\n")
+            ordenes += filter(None, map(orden, lineas))
+            try:
+                if os.stat(self.ruta).st_ino == os.fstat(self.f.fileno()).st_ino:
+                    return ordenes
+            except FileNotFoundError:
+                return ordenes
+            # ha rotado: por si se escribió algo entre la lectura y el cambio
+            self.resto += self.f.read()
+            *lineas, self.resto = self.resto.split(b"\n")
+            ordenes += filter(None, map(orden, lineas))
+            self.f.close()
+            self.f = None
+
+
+def orden(linea):
+    m = LINEA.match(linea.decode("utf-8", "replace").strip())
+    if not m or m[4].startswith("ERROR"):
+        return None
+    pid, nombre, args, r = m.groups()
+    if nombre == "pulsar":
+        tecla = re.search(r"tecla=(\S+)", args)
+        pasos = re.search(r"\bpasos=(\d+)", r)
+        if not tecla or not pasos or tecla[1].lower() not in TECLAS:
+            return None
+        return pid, "pasos", TECLAS[tecla[1].lower()], int(pasos[1]), r, tecla[1].lower()
+    if nombre == "step":
+        return pid, "pasos", [int(n) for n in re.findall(r"\d+", args)], 1, r, "step"
+    if nombre in ("guardar_partida", "cargar_partida"):
+        partida = re.search(r'\b(?:guardada|cargada)="([\w-]+)"', r)
+        return partida and (pid, nombre, partida[1], 0, r, nombre)
+    if nombre in ("seguir_npc_completo", "ejecutar_comando_alto_nivel"):
+        return pid, "desconocida", None, 0, r, nombre  # no se sabe qué teclas pulsó
+    return None
+
+
+def difiere(antes, estado, r):
+    """Compara lo que ve el visor con lo que anotó el servidor."""
+    cambia = bool(antes) and antes["numPantalla"] != estado["numPantalla"]
+    if antes and "motivo=" in r and "fin_partida" not in r and "partida_nueva" not in r \
+            and cambia != ('motivo="cambio_pantalla"' in r):
+        return "cambio de pantalla"
+    ve = {"dia": str(estado["dia"]), "obsequium": str(estado["obsequium"]),
+          "momento": MOMENTOS[estado["momentoDia"]]}
+    for campo, valor in ve.items():
+        m = re.search(r'\b%s="?(\w+)' % campo, r)
+        if m and m[1] != valor:
+            return "%s: visor %s, partida %s" % (campo, valor, m[1])
+    return None
+
+
+class Partida:
+    """Aplica las órdenes, paso a paso."""
+    def __init__(self, juego, carpeta):
+        self.juego = juego
+        self.carpeta = carpeta
+        self.guardadas = {}
+        self.pid = None
+        self.ultimo = None  # último estado, como en el servidor
+        self.aviso = None
+        self.texto = ""
+
+    def aplica(self, o):
+        """Generador: un estado por paso."""
+        pid, que, dato, pasos, r, nombre = o
+        if pid != self.pid:  # otro servidor: empieza una partida nueva
+            if self.pid is not None:
+                self.juego.carga(self.juego.nueva)
+            self.pid = pid
+            self.ultimo = self.aviso = None
+        self.texto = nombre + (" x%d" % pasos if pasos else " " + str(dato))
+        if que == "guardar_partida":
+            if not self.aviso:
+                self.guardadas[dato] = self.juego.guarda()
+        elif que == "cargar_partida":
+            datos = self.guardadas.get(dato)
+            if datos is None:
+                try:
+                    with open(os.path.join(self.carpeta, dato + ".save"), "rb") as f:
+                        datos = f.read()
+                except OSError:
+                    pass
+            self.ultimo = None
+            if datos and self.juego.carga(datos):
+                self.aviso = None
+            else:
+                self.aviso = "falta la partida " + dato
+            yield None
+        elif que == "desconocida":
+            self.aviso = "no se puede repetir " + nombre
+        else:
+            estado = antes = None
+            for _ in range(pasos):
+                antes, estado = estado or self.ultimo, self.juego.paso(dato)
+                yield estado
+            if estado and not self.aviso:
+                self.aviso = difiere(antes, estado, r)
+            self.ultimo = estado or self.ultimo
+
+
+def ultima_partida(ordenes):
+    """Posición de la última partida empezada (servidor nuevo)."""
+    inicio = 0
+    for i in range(1, len(ordenes)):
+        if ordenes[i][0] != ordenes[i - 1][0]:
+            inicio = i
+    return inicio
+
+
+def calla_a_la_libreria():
+    """La librería escribe en stderr en cada paso: se separa de los errores de Python."""
+    sys.stderr = os.fdopen(os.dup(2), "w", buffering=1)
+    nulo = os.open(os.devnull, os.O_WRONLY)
+    os.dup2(nulo, 2)
+    os.close(nulo)
+
+
+def main():
+    aqui = os.path.dirname(os.path.abspath(__file__))
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("registro", nargs="?", help="registro guardado; sin él, en vivo")
+    p.add_argument("--vivo", default="/tmp/abadiaFB/registro-mcp.log", help="registro que se sigue en vivo")
+    p.add_argument("--lib", default=os.path.join(aqui, "libAbadIA.so"))
+    p.add_argument("--sonidos", default=os.path.join(aqui, "../../../VigasocoSDL/roms/abadia"), help="carpeta de los .wav")
+    p.add_argument("--partidas", default=os.path.expanduser("~/partidas-abadia"), help="carpeta de los .save")
+    p.add_argument("--desde-el-principio", action="store_true")
+    p.add_argument("--velocidad", type=float, default=1)
+    p.add_argument("--retraso", type=float, default=20, help="segundos acumulados a partir de los que acelera en vivo")
+    p.add_argument("--comprueba", action="store_true", help="sin ventana: repite el registro y dice si coincide")
+    a = p.parse_args()
+
+    calla_a_la_libreria()
+    registro = Registro(a.registro or a.vivo)
+    vivo = not a.registro
+    cola = collections.deque(registro.nuevas())
+    if not cola and not vivo:
+        sys.exit("No hay órdenes en " + a.registro)
+    partida = Partida(Juego(a.lib), a.partidas)
+
+    if a.comprueba:
+        total = pasos = 0
+        malas = []
+        for o in cola:
+            pasos += sum(1 for e in partida.aplica(o) if e)
+            total += 1
+            if partida.aviso and (not malas or malas[-1][1] != partida.aviso):
+                malas.append((total, partida.aviso))
+        for n, aviso in malas:
+            print("orden %d: %s" % (n, aviso))
+        print("%d órdenes, %d pasos (%d s de juego): %s" % (
+            total, pasos, pasos * PASO, "NO coincide" if malas else "coincide"))
+        sys.exit(1 if malas else 0)
+
+    os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
+    import pygame
+    pygame.display.init()
+    ventana = pygame.display.set_mode((1280, 800), pygame.RESIZABLE)
+    sonidos = {}
+    try:
+        pygame.mixer.init(22050, -16, 2, 512)
+        for i, nombre in enumerate(SONIDOS):
+            ruta = os.path.join(a.sonidos, nombre + ".wav")
+            if os.path.exists(ruta):
+                sonidos[i] = pygame.mixer.Sound(ruta)
+    except pygame.error as e:
+        print("Sin sonido:", e, file=sys.stderr)
+
+    def dibuja():
+        pixeles, paleta = partida.juego.pantalla()
+        imagen = pygame.image.frombuffer(pixeles, (640, 200), "P")
+        imagen.set_palette([tuple(paleta[i:i + 3]) for i in range(0, 768, 3)])
+        ancho, alto = ventana.get_size()
+        escala = min(ancho / 1280, alto / 800)
+        w, h = int(1280 * escala), int(800 * escala)
+        ventana.fill((0, 0, 0))
+        ventana.blit(pygame.transform.scale(imagen, (w, h)), ((ancho - w) // 2, (alto - h) // 2))
+        pygame.display.flip()
+
+    sonando = set()
+
+    def suena(estado):
+        for i, s in sonidos.items():
+            activo = bool(estado["sonidos"][i])
+            if SONIDOS[i] not in CONTINUOS:
+                if activo and not mudo:
+                    s.play()
+            elif activo and not mudo and i not in sonando:
+                s.play(-1)
+                sonando.add(i)
+            elif i in sonando and (mudo or not activo):
+                s.stop()
+                sonando.discard(i)
+
+    mudo = pausa = False
+    velocidad = a.velocidad
+    if vivo and not a.desde_el_principio:  # lo ya jugado, de golpe
+        for _ in range(ultima_partida(cola)):
+            cola.popleft()
+        while cola:
+            for _ in partida.aplica(cola.popleft()):
+                pass
+    pendientes = sum(o[3] for o in cola)
+    actual = None
+    toca = mira = time.monotonic()
+    titulo = None
+    redibuja = True
+    while True:
+        for e in pygame.event.get():
+            if e.type == pygame.QUIT or e.type == pygame.KEYDOWN and e.key == pygame.K_ESCAPE:
+                return
+            if e.type == pygame.KEYDOWN:
+                if e.key == pygame.K_SPACE:
+                    pausa = not pausa
+                elif e.unicode == "+":
+                    velocidad = min(16, velocidad * 2)
+                elif e.unicode == "-":
+                    velocidad = max(0.25, velocidad / 2)
+                elif e.key == pygame.K_m:
+                    mudo = not mudo
+            if e.type in (pygame.VIDEORESIZE, pygame.VIDEOEXPOSE):
+                redibuja = True
+        ahora = time.monotonic()
+        if vivo and ahora >= mira:
+            nuevas = registro.nuevas()
+            cola.extend(nuevas)
+            pendientes += sum(o[3] for o in nuevas)
+            mira = ahora + 0.1
+        ritmo = velocidad
+        if vivo and pendientes * PASO > a.retraso:
+            ritmo *= min(8, pendientes * PASO / a.retraso + 1)
+        if not pausa and ahora >= toca and (actual or cola):
+            while actual or cola:
+                if actual is None:
+                    actual = partida.aplica(cola.popleft())
+                try:
+                    estado = next(actual)
+                except StopIteration:
+                    actual = None
+                    continue
+                if estado:
+                    pendientes -= 1
+                    suena(estado)
+                redibuja = True
+                break
+            # sin prisas atrasadas: tras una espera no se dan pasos de golpe
+            toca = max(toca + PASO / ritmo, ahora)
+        if redibuja:
+            dibuja()
+            redibuja = False
+        if pausa:
+            que = "en pausa"
+        elif actual or cola:
+            que = "%s   x%.3g   faltan %d s" % (partida.texto, ritmo, pendientes * PASO)
+        else:
+            que = "el agente está pensando" if vivo else "fin de la partida"
+        nuevo = "AbadIA - " + que + ("   [NO COINCIDE: %s]" % partida.aviso if partida.aviso else "")
+        if nuevo != titulo:
+            pygame.display.set_caption(nuevo)
+            titulo = nuevo
+        time.sleep(0.005)
+
+
+if __name__ == "__main__":
+    main()
