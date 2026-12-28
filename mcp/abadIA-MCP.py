@@ -1,6 +1,8 @@
-from fastmcp import FastMCP
-from ctypes import cdll, c_int, c_char_p, c_size_t, create_string_buffer, sizeof, POINTER
+from fastmcp import FastMCP, Image
+from ctypes import cdll, c_bool, c_int, c_char_p, c_size_t, create_string_buffer, sizeof, POINTER
 import json
+import struct
+import zlib
 from typing import Annotated, List
 from pydantic import Field
 
@@ -27,7 +29,36 @@ class AbadIA(object):
         self.lib.LibAbadIA_init()
         self.lib.LibAbadIA_step.restype = c_char_p
         self.lib.LibAbadIA_step.argtypes = [POINTER(c_int), c_char_p, c_size_t]
+        self.lib.LibAbadIA_save.restype = c_char_p
+        self.lib.LibAbadIA_save.argtypes = [c_char_p, c_size_t]
+        self.lib.LibAbadIA_load.restype = c_bool
+        self.lib.LibAbadIA_load.argtypes = [c_char_p]
+        self.lib.LibAbadIA_pantalla.restype = None
+        self.lib.LibAbadIA_pantalla.argtypes = [c_char_p, c_char_p]
+        self.lib.LibAbadIA_frase.restype = None
+        self.lib.LibAbadIA_frase.argtypes = [c_int, c_char_p, c_size_t]
+        self.ultimo = None  # último estado devuelto por step
         self.controles = Controles()
+
+    def pantalla(self):
+        """Píxeles indexados (640x200) y paleta RGB activa, sin avanzar la simulación."""
+        pixeles = create_string_buffer(640 * 200)
+        paleta = create_string_buffer(768)
+        self.lib.LibAbadIA_pantalla(pixeles, paleta)
+        return pixeles.raw, paleta.raw
+
+    def frase(self, n):
+        texto = create_string_buffer(2000)
+        self.lib.LibAbadIA_frase(n, texto, sizeof(texto))
+        return texto.value.decode("utf-8", "replace").strip()
+
+    def save(self):
+        datos = create_string_buffer(200000)
+        return self.lib.LibAbadIA_save(datos, sizeof(datos))
+
+    def load(self, datos):
+        self.ultimo = None
+        return self.lib.LibAbadIA_load(datos)
 
     def step(self, controles_lista=None):
         if controles_lista:
@@ -35,10 +66,11 @@ class AbadIA(object):
         else:
             self.controles = Controles()
             
-        result = create_string_buffer(10000)
+        result = create_string_buffer(65536)
         tmp = self.lib.LibAbadIA_step(self.controles, result, sizeof(result)).decode()
         self.controles = Controles()
-        return json.loads(tmp)
+        self.ultimo = json.loads(tmp)
+        return self.ultimo
 
 # Instancia global
 libAbadIA = AbadIA()
@@ -144,6 +176,31 @@ def ejecutar_comando_alto_nivel(
 def step(controles: Annotated[List[int], Field(description="Lista de 70 controles")]) -> dict:
     """Step básico"""
     return libAbadIA.step(controles)
+
+# --- Herramientas para jugar viendo solo lo que ve un humano ---
+
+@mcp.tool()
+def ver_pantalla() -> Image:
+    """Devuelve la pantalla actual del juego como imagen, sin avanzar la simulación."""
+    pixeles, paleta = libAbadIA.pantalla()
+    filas = []
+    for y in range(200):
+        fila = pixeles[y * 640:(y + 1) * 640]
+        doble = bytearray(1280)
+        doble[0::2] = fila
+        doble[1::2] = fila
+        filas.append((b"\0" + bytes(doble)) * 4)  # 640x200 -> 1280x800
+
+    def trozo(tipo, datos):
+        return struct.pack(">I", len(datos)) + tipo + datos + struct.pack(">I", zlib.crc32(tipo + datos))
+
+    png = (b"\x89PNG\r\n\x1a\n"
+           + trozo(b"IHDR", struct.pack(">IIBBBBB", 1280, 800, 8, 3, 0, 0, 0))
+           + trozo(b"PLTE", paleta)
+           + trozo(b"IDAT", zlib.compress(b"".join(filas)))
+           + trozo(b"IEND", b""))
+    return Image(data=png, format="png")
+
 
 if __name__ == "__main__":
     mcp.run()
