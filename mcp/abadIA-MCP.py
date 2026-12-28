@@ -1,5 +1,6 @@
 from fastmcp import FastMCP, Image
 from ctypes import cdll, c_bool, c_int, c_char_p, c_size_t, c_longlong, create_string_buffer, sizeof, POINTER
+import inspect
 import json
 import os
 import re
@@ -84,8 +85,25 @@ class AbadIA(object):
 libAbadIA = AbadIA()
 registrada = registro.registrada(libAbadIA.pantalla, libAbadIA.semilla)
 
+# De las instrucciones del juego original, con los nombres de tecla de `pulsar`
+MANUAL = """Instrucciones del juego:
+Su novicio puede ser manejado, aunque todo dentro de la pantalla en la que se encuentra Guillermo,
+con la tecla cursor abajo ("abajo"). Mientras se pulse esta tecla, el novicio se dirigirá a la misma
+dirección a la que mire Guillermo, a menos que se encuentre un obstáculo.
+Para coger objetos, basta con colocarse enfrente de éstos. Guillermo puede coger seis objetos y su
+novicio otros dos distintos. Para dejar los objetos se puede pulsar Espacio ("espacio"), dejándose
+siempre el objeto que aparece más a la izquierda del marcador, en el que sólo aparecen los objetos
+que lleva Guillermo y son los únicos que se pueden dejar."""
+
+
+def con_manual(f):
+    """Añade el manual a la descripción: no todos los clientes enseñan las instrucciones del servidor."""
+    f.__doc__ = inspect.cleandoc(f.__doc__) + "\n\n" + MANUAL
+    return f
+
+
 # Servidor MCP básico
-mcp = FastMCP(name="MCP Abadía - Mínimo Funcional")
+mcp = FastMCP(name="MCP Abadía - Mínimo Funcional", instructions=MANUAL)
 
 @mcp.tool()
 @registrada
@@ -259,6 +277,7 @@ def ver_pantalla() -> Image:
 
 @mcp.tool()
 @registrada
+@con_manual
 def pulsar(
     tecla: Annotated[str, Field(description="arriba (avanzar), izquierda, derecha (girar), abajo (mueve a Adso), espacio (dejar objeto), s, n, qr, nada (esperar)")],
     veces: Annotated[int, Field(description="Pasos que se mantiene la tecla. Avanzar una casilla cuesta 2", ge=1, le=200)] = 1,
