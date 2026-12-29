@@ -212,6 +212,14 @@ class Partida:
                 pass
         self.enseña = True
 
+    def lee(self, nombre):
+        """La partida que guardó el servidor, o None si no está."""
+        try:
+            with open(os.path.join(self.carpeta, nombre + ".save"), "rb") as f:
+                return f.read()
+        except OSError:
+            return None
+
     def aplica(self, o):
         """Generador: un estado por paso."""
         pid, que, dato, pasos, r, nombre, *extra = o
@@ -230,14 +238,14 @@ class Partida:
         if que == "guardar_partida":
             if not self.aviso:
                 self.guardadas[dato] = self.juego.guarda()
+            else:  # se había desviado: sigue desde la partida que acaba de guardar el agente
+                datos = self.lee(dato)
+                if datos and self.juego.carga(datos):
+                    self.guardadas[dato] = datos
+                    self.ultimo = self.aviso = None
+                    yield None
         elif que == "cargar_partida":
-            datos = self.guardadas.get(dato)
-            if datos is None:
-                try:
-                    with open(os.path.join(self.carpeta, dato + ".save"), "rb") as f:
-                        datos = f.read()
-                except OSError:
-                    pass
+            datos = self.guardadas.get(dato) or self.lee(dato)
             self.ultimo = None
             if datos and self.juego.carga(datos):
                 self.aviso = None
