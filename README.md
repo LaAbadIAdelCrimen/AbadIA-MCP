@@ -77,6 +77,9 @@ El resto de las órdenes se escriben en esa misma carpeta, `VigasocoSDL-AI`.
 Es normal que vaya con retraso: el agente da veinte pasos en un instante y luego piensa. Cuando no queda nada por
 enseñar, el título dice «el agente está pensando». Si acumula más de 20 segundos, acelera hasta alcanzarlo.
 
+Los finales van siempre a velocidad normal. Si Guillermo muere o le expulsan y el agente carga otra partida, el visor
+espera a que la frase termine de pasar, avisa de que la partida ha acabado y solo entonces sigue con la siguiente.
+
 ### Repetir una partida
 
 El servidor guarda cada sesión en una carpeta `ordenes/<fecha>-<proceso>/`, dentro de la carpeta de partidas. Con el
@@ -94,13 +97,31 @@ $V ordenes/20261228-142500-1/               # verla
 $V ordenes/20261228-142500-1/ --comprueba   # sin ventana: dice si la repetición coincide
 ```
 
+### Volver a ver un fallo
+
+Pulsa `F` en cualquier ventana del visor: sale la lista de muertes, expulsiones y bajadas de obsequium, con la más
+reciente arriba. Elige una con el ratón, o con las flechas e Intro, y se ve en la misma ventana, desde un minuto antes
+hasta el final. `R` la repite y `D` vuelve al directo.
+
+También se puede hacer desde la línea de órdenes:
+
+```bash
+$V ordenes/20261228-142500-1/ --escenas     # los lista, numerados
+$V ordenes/20261228-142500-1/ --escena 3    # enseña el tercero, desde un minuto antes
+```
+
+Con `--segundos N` se elige cuánto se ve antes del fallo; con 0 empieza en la última partida cargada.
+
 ### Teclas y opciones
 
 | Tecla | Qué hace |
 |---|---|
+| `F` | Lista los fallos para volver a verlos |
+| `D` | Vuelve al directo |
 | Espacio | Pausa y continúa |
 | `+` y `-` | Doble o mitad de velocidad |
 | `M` | Quita y pone el sonido |
+| `R` | Repite el fallo que se está viendo |
 | Esc | Cierra el visor |
 
 | Opción | Qué hace |
