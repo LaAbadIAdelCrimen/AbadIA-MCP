@@ -1,5 +1,6 @@
 from fastmcp import FastMCP, Image
 from ctypes import cdll, c_bool, c_int, c_char_p, c_size_t, c_longlong, create_string_buffer, sizeof, POINTER
+import heapq
 import inspect
 import json
 import os
@@ -275,7 +276,6 @@ def ver_pantalla() -> Image:
     return Image(data=registro.png(*libAbadIA.pantalla()), format="png")
 
 
-@mcp.tool()
 @registrada
 @con_manual
 def pulsar(
@@ -334,6 +334,120 @@ def pulsar(
         if motivo != "completado":
             break
     return {"pasos": pasos, "motivo": motivo, "sonidos": oidos, **_marcador(estado, nuevas)}
+
+
+mcp.tool()(pulsar)  # sin decorar, para que `ir_a` también pueda llamarla
+
+
+# --- Andar con el mapa de alturas de la pantalla en la que está Guillermo ---
+
+AVANCE = [(1, 0), (0, -1), (-1, 0), (0, 1)]  # por orientación; en pantalla cambia con la cámara
+LADO = 24  # la rejilla enseña las 16x16 casillas de la pantalla y 4 más por cada lado
+
+
+def _rejilla():
+    """Rejilla actual, con la casilla del mundo de su esquina y Guillermo. Da un paso sin tocar nada."""
+    pulsar(tecla="nada", veces=1, porque="Miro el mapa de la pantalla")
+    estado = libAbadIA.ultimo
+    guillermo = _personaje(estado, "Guillermo")
+    x0, y0 = (guillermo["posX"] & ~15) - 4, (guillermo["posY"] & ~15) - 4
+    return estado["Rejilla"], x0, y0, guillermo
+
+
+def _camino(rejilla, x0, y0, guillermo, destino, tapadas=()):
+    """Órdenes de `pulsar` hasta el destino: el camino con menos pasos, contando los giros. None si no hay.
+
+    Un personaje ocupa 2x2 casillas: la suya y las anteriores en x e y. Sube o baja una altura por casilla."""
+    def altura(x, y):
+        if not (0 < x - x0 < LADO and 0 < y - y0 < LADO) or (x, y) in tapadas:
+            return None
+        casillas = [rejilla[y - y0 - b][x - x0 - a] for a in (0, 1) for b in (0, 1)]
+        propias = {(guillermo["posX"] - a, guillermo["posY"] - b) for a in (0, 1) for b in (0, 1)}
+        for i, c in enumerate(casillas):
+            if c >> 4 and (x - i // 2, y - i % 2) not in propias:
+                return None  # hay otro personaje
+        casillas = [c & 15 for c in casillas]
+        return casillas if max(casillas) - min(casillas) <= 1 else None
+
+    inicio = (guillermo["posX"], guillermo["posY"], guillermo["orientacion"])
+    cola, vistos = [(0, inicio, ())], set()
+    while cola:
+        coste, (x, y, o), ordenes = heapq.heappop(cola)
+        if (x, y, o) in vistos:
+            continue
+        vistos.add((x, y, o))
+        if (x, y) == destino[:2] and destino[2] in (None, o):
+            return ordenes
+        for tecla, giro in (("izquierda", 1), ("derecha", -1)):
+            heapq.heappush(cola, (coste + 1, (x, y, (o + giro) % 4), ordenes + ((tecla, 1),)))
+        nx, ny = x + AVANCE[o][0], y + AVANCE[o][1]
+        aqui = altura(x, y) or [rejilla[y - y0][x - x0] & 15]
+        alli = altura(nx, ny)
+        if alli and abs(max(alli) - max(aqui)) <= 1:
+            if ordenes and ordenes[-1][0] == "arriba":
+                siguientes = ordenes[:-1] + (("arriba", ordenes[-1][1] + 2),)
+            else:
+                siguientes = ordenes + (("arriba", 2),)
+            heapq.heappush(cola, (coste + 2, (nx, ny, o), siguientes))
+    return None
+
+
+@mcp.tool()
+def mapa() -> str:
+    """Mapa de alturas de la pantalla actual, una letra por casilla (0-9, a-f), con G Guillermo y P otro
+    personaje. Las columnas son x y las filas y; los 4 bordes de cada lado son de las pantallas vecinas.
+    Se puede pasar de una casilla a otra si la altura cambia como mucho en 1. Gasta un paso."""
+    rejilla, x0, y0, g = _rejilla()
+    yo = {(g["posX"] - a, g["posY"] - b) for a in (0, 1) for b in (0, 1)}
+    filas = ["Guillermo x=%d y=%d orientación=%d (0: x+, 1: y-, 2: x-, 3: y+; izquierda suma 1)" % (
+        g["posX"], g["posY"], g["orientacion"]), "x de %d a %d" % (x0, x0 + LADO - 1)]
+    for j, fila in enumerate(rejilla):
+        filas.append("%3d %s" % (y0 + j, "".join(
+            "G" if (x0 + i, y0 + j) in yo else "P" if c >> 4 else "%x" % (c & 15) for i, c in enumerate(fila))))
+    return "\n".join(filas)
+
+
+@mcp.tool()
+def ir_a(
+    x: Annotated[int, Field(description="Casilla x, según `mapa`. Puede ser del borde, para cambiar de pantalla")],
+    y: Annotated[int, Field(description="Casilla y, según `mapa`")],
+    orientacion: Annotated[int, Field(description="Hacia dónde acabar mirando (0-3), o -1 si da igual", ge=-1, le=3)] = -1,
+    porque: Annotated[str, Field(description="Qué buscas con esta jugada, en una frase", max_length=300)] = ""
+) -> dict:
+    """
+    Lleva a Guillermo a una casilla de la pantalla actual por el camino más corto, pulsando las mismas
+    teclas que `pulsar`. Se detiene en cuanto cambia la pantalla, aparece una frase, cambia el obsequium o
+    suena algo llamativo. Si algo le corta el paso, busca otro camino.
+    """
+    destino = (x, y, None if orientacion < 0 else orientacion)
+    total, tapadas, resultado = 0, set(), {}
+    for _ in range(6):
+        rejilla, x0, y0, g = _rejilla()
+        total += 1
+        ordenes = _camino(rejilla, x0, y0, g, destino, tapadas)
+        if ordenes is None:
+            return {**resultado, "pasos": total, "motivo": "sin_camino", "x": g["posX"], "y": g["posY"]}
+        for tecla, veces in ordenes:
+            resultado = pulsar(tecla=tecla, veces=veces, porque=porque)
+            if "error" in resultado:
+                return resultado
+            total += resultado["pasos"]
+            if tecla != "arriba" and _personaje(libAbadIA.ultimo, "Guillermo")["orientacion"] == g["orientacion"]:
+                resultado = pulsar(tecla=tecla, veces=1, porque="Repito el giro: estaba a media casilla")
+                total += 1
+            g = _personaje(libAbadIA.ultimo, "Guillermo")
+            if resultado["motivo"] != "completado":
+                break
+        g = _personaje(libAbadIA.ultimo, "Guillermo")
+        if resultado.get("motivo") not in (None, "completado", "bloqueado"):
+            break
+        if (g["posX"], g["posY"]) == (x, y) and destino[2] in (None, g["orientacion"]):
+            resultado["motivo"] = "completado"
+            break
+        if resultado.get("motivo") == "bloqueado":
+            dx, dy = AVANCE[g["orientacion"]]
+            tapadas.add((g["posX"] + dx, g["posY"] + dy))
+    return {**resultado, "pasos": total, "x": g["posX"], "y": g["posY"], "orientacion": g["orientacion"]}
 
 
 def _ruta_partida(nombre):
