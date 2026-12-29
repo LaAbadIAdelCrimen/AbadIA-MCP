@@ -409,6 +409,8 @@ def main():
     registro = Registro(a.registro or a.vivo)
     vivo = not a.registro
     cola = collections.deque(registro.nuevas())
+    if vivo and os.path.exists(a.vivo + ".1"):  # la partida pudo empezar antes de que rotara el registro
+        cola.extendleft(reversed(Registro(a.vivo + ".1").nuevas()))
     if not cola and not vivo:
         sys.exit("No hay órdenes en " + a.registro)
     escena = None
