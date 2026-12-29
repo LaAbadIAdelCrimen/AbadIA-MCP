@@ -1,7 +1,0 @@
-{"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"claude-ai","version":"0.1.0"}},"jsonrpc":"2.0","id":0}
-{"jsonrpc":"2.0","method":"notifications/initialized"}
-{  "jsonrpc": "2.0", "id": 1,"method": "tools/call","params": {"name": "obtener_estado_esencial","arguments": { }}}
-{  "jsonrpc": "2.0", "id": 1,"method": "tools/call","params": {"name": "ejecutar_accion","arguments": { "accion": "esperar , "duracion": 200 }}}
-{  "jsonrpc": "2.0", "id": 1,"method": "tools/call","params": {"name": "ejecutar_accion","arguments": { "accion": "avanzar", "duracion": 5 }}}
-{  "jsonrpc": "2.0", "id": 1,"method": "tools/call","params": {"name": "ejecutar_accion","arguments": { "accion": "esperar", "duracion": 5 }}}
-
