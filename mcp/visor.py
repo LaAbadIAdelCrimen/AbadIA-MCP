@@ -19,7 +19,9 @@ Los finales no se aceleran ni se cortan: antes de cargar otra partida deja que
 termine de pasar la última frase, y si Guillermo ha muerto o le han expulsado lo
 dice y espera unos segundos.
 
-Teclas: espacio pausa, + y - velocidad, M silencio, R repite la escena, Esc salir.
+Teclas: F lista los fallos (se eligen con el ratón o con flechas e Intro),
+R repite el que se está viendo, D vuelve al directo, espacio pausa, + y - velocidad,
+M silencio, Esc salir.
 Necesita pygame y libAbadIA.so (compilada con Makefile.libtest).
 """
 import argparse
@@ -28,7 +30,9 @@ import ctypes
 import json
 import os
 import re
+import shutil
 import sys
+import tempfile
 import time
 
 PASO = 36 / 300  # segundos: Juego::_numInterruptsPerLogicUpdate a 300 interrupciones/s
@@ -291,6 +295,73 @@ def escenas(ordenes, segundos):
     return lista
 
 
+def cambia(a, *que):
+    """Vuelve a empezar el visor con otra cosa: la librería solo sabe llevar una partida."""
+    import pygame
+    pygame.quit()
+    os.execv(sys.executable, [sys.executable, os.path.abspath(__file__), *que, "--vivo", a.vivo, "--lib", a.lib,
+                              "--sonidos", a.sonidos, "--partidas", a.partidas, "--velocidad", str(a.velocidad),
+                              "--retraso", str(a.retraso)])
+
+
+class Menu:
+    """La lista de fallos, sobre la imagen. El más reciente, arriba."""
+    ALTO = 30  # de cada renglón
+    ARRIBA = 60
+
+    def __init__(self, a):
+        self.a = a
+        self.ruta = a.registro
+        self.carpeta = None
+        if not self.ruta:  # en vivo: una copia, porque el registro sigue creciendo y rota
+            self.carpeta = tempfile.mkdtemp(prefix="visor-")
+            self.ruta = os.path.join(self.carpeta, "registro.txt")
+            with open(self.ruta, "wb") as copia:
+                for parte in (a.vivo + ".1", a.vivo):
+                    if os.path.exists(parte):
+                        with open(parte, "rb") as f:
+                            shutil.copyfileobj(f, copia)
+        lista = escenas(Registro(self.ruta).nuevas(), a.segundos)
+        self.lista = [(n, texto) for n, (_, _, texto) in enumerate(lista, 1)][::-1]
+        self.elegida = self.primera = 0
+
+    def mueve(self, cuanto):
+        self.elegida = max(0, min(len(self.lista) - 1, self.elegida + cuanto))
+
+    def en(self, y):
+        """Elige el renglón que hay a esa altura de la ventana."""
+        n = self.primera + (y - self.ARRIBA) // self.ALTO
+        if y < self.ARRIBA or n >= len(self.lista):
+            return False
+        self.elegida = n
+        return True
+
+    def abre(self):
+        """Enseña el fallo elegido, en lugar de lo que se estaba viendo."""
+        if self.lista:
+            carpeta, nombre = os.path.split(self.ruta)
+            cambia(self.a, carpeta if nombre == "ordenes.txt" else self.ruta, "--escena", str(self.lista[self.elegida][0]), "--segundos", str(self.a.segundos))
+
+    def cierra(self):
+        if self.carpeta:
+            shutil.rmtree(self.carpeta, ignore_errors=True)
+
+    def dibuja(self, ventana, letra):
+        ancho, alto = ventana.get_size()
+        ventana.fill((20, 16, 12))
+        ventana.blit(letra.render("Mis fallos: elige uno con el ratón o con flechas e Intro.  F: volver", True, (240, 200, 90)), (16, 18))
+        caben = max(1, (alto - self.ARRIBA) // self.ALTO)
+        self.primera = max(min(self.primera, self.elegida), self.elegida - caben + 1)
+        for i, (n, texto) in enumerate(self.lista[self.primera:self.primera + caben]):
+            y = self.ARRIBA + i * self.ALTO
+            if self.primera + i == self.elegida:
+                ventana.fill((90, 40, 30), (8, y, ancho - 16, self.ALTO))
+            color = (255, 140, 110) if "FIN DE LA PARTIDA" in texto else (235, 225, 190)
+            ventana.blit(letra.render("%d. %s" % (n, texto), True, color), (16, y + 5))
+        if not self.lista:
+            ventana.blit(letra.render("Todavía no hay ninguno en este registro.", True, (235, 225, 190)), (16, self.ARRIBA))
+
+
 def renglones(texto, mide, ancho):
     """Parte el texto por palabras para que quepa a lo ancho."""
     lineas = [""]
@@ -330,8 +401,9 @@ def main():
     if (a.escenas or a.escena is not None) and not a.registro:
         p.error("para las escenas hay que indicar un registro o una carpeta de órdenes")
 
+    partidas = a.partidas
     if a.registro and os.path.isdir(a.registro):
-        a.partidas = a.registro
+        partidas = a.registro
         a.registro = os.path.join(a.registro, "ordenes.txt")
     calla_a_la_libreria()
     registro = Registro(a.registro or a.vivo)
@@ -350,7 +422,7 @@ def main():
         if not 1 <= a.escena <= len(lista):
             sys.exit("No existe la escena %d: hay %d" % (a.escena, len(lista)))
         escena = lista[a.escena - 1]
-    partida = Partida(Juego(a.lib), a.partidas, enseña=not a.comprueba)
+    partida = Partida(Juego(a.lib), partidas, enseña=not a.comprueba)
 
     if escena:  # lo anterior se repite de golpe, para llegar a la escena exacta
         inicio = escena[0] + (cola[escena[0]][1] == "cargar_partida")
@@ -394,6 +466,10 @@ def main():
         print("Sin sonido:", e, file=sys.stderr)
 
     def dibuja():
+        if menu:
+            menu.dibuja(ventana, letra)
+            pygame.display.flip()
+            return
         pixeles, paleta = partida.juego.pantalla()
         imagen = pygame.image.frombuffer(pixeles, (640, 200), "P")
         imagen.set_palette([tuple(paleta[i:i + 3]) for i in range(0, 768, 3)])
@@ -405,8 +481,11 @@ def main():
         ventana.blit(pygame.transform.scale(imagen, (w, h)), ((ancho - w) // 2, (alto - h) // 2))
         for n, linea in enumerate(renglones(partida.fin or partida.porque, lambda t: letra.size(t)[0], ancho - 24)[:3]):
             ventana.blit(letra.render(linea, True, (235, 225, 190)), (12, alto + 6 + n * 22))
+        ayuda = letra.render("F: ver fallos" + ("   R: repetir" if escena else "") + ("" if vivo else "   D: directo"), True, (240, 200, 90), (0, 0, 0))
+        ventana.blit(ayuda, (ancho - ayuda.get_width() - 12, alto + FRANJA - 24))
         pygame.display.flip()
 
+    menu = None
     sonando = set()
 
     def suena(estado):
@@ -438,9 +517,26 @@ def main():
     redibuja = True
     while True:
         for e in pygame.event.get():
-            if e.type == pygame.QUIT or e.type == pygame.KEYDOWN and e.key == pygame.K_ESCAPE:
+            if e.type == pygame.QUIT or e.type == pygame.KEYDOWN and e.key == pygame.K_ESCAPE and not menu:
                 return
-            if e.type == pygame.KEYDOWN:
+            if e.type == pygame.KEYDOWN and (e.key == pygame.K_f or e.key == pygame.K_ESCAPE):
+                if menu:
+                    menu.cierra()
+                menu = None if menu else Menu(a)
+                redibuja = True
+            elif menu:
+                abre = False
+                if e.type == pygame.KEYDOWN:
+                    menu.mueve({pygame.K_UP: -1, pygame.K_DOWN: 1, pygame.K_PAGEUP: -15, pygame.K_PAGEDOWN: 15}.get(e.key, 0))
+                    abre = e.key in (pygame.K_RETURN, pygame.K_KP_ENTER)
+                elif e.type == pygame.MOUSEWHEEL:
+                    menu.mueve(-e.y)
+                elif e.type == pygame.MOUSEBUTTONDOWN and e.button == 1:
+                    abre = menu.en(e.pos[1])
+                if abre:
+                    menu.abre()
+                redibuja = True
+            elif e.type == pygame.KEYDOWN:
                 if e.key == pygame.K_SPACE:
                     pausa = not pausa
                 elif e.unicode == "+":
@@ -449,6 +545,10 @@ def main():
                     velocidad = max(0.25, velocidad / 2)
                 elif e.key == pygame.K_m:
                     mudo = not mudo
+                elif e.key == pygame.K_d and not vivo:
+                    if os.path.basename(os.path.dirname(a.registro)).startswith("visor-"):  # la copia del menú
+                        shutil.rmtree(os.path.dirname(a.registro), ignore_errors=True)
+                    cambia(a)
                 elif e.key == pygame.K_r and escena:
                     partida.juego.carga(partida.juego.nueva)
                     partida.ultimo = partida.aviso = None
@@ -497,7 +597,7 @@ def main():
         elif actual or cola or por_cerrar:
             que = "%s   x%.3g   faltan %d s" % (partida.texto, ritmo, pendientes * PASO)
         else:
-            que = "el agente está pensando" if vivo else "R para verlo otra vez" if escena else "fin de la partida"
+            que = "el agente está pensando" if vivo else "R para verlo otra vez, D para el directo" if escena else "fin de la partida"
         nuevo = "AbadIA - " + que + ("   [NO COINCIDE: %s]" % partida.aviso if partida.aviso else "")
         if nuevo != titulo:
             pygame.display.set_caption(nuevo)
