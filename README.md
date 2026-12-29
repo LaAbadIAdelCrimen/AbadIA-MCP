@@ -77,6 +77,9 @@ El resto de las órdenes se escriben en esa misma carpeta, `VigasocoSDL-AI`.
 Es normal que vaya con retraso: el agente da veinte pasos en un instante y luego piensa. Cuando no queda nada por
 enseñar, el título dice «el agente está pensando». Si acumula más de 20 segundos, acelera hasta alcanzarlo.
 
+Los finales van siempre a velocidad normal. Si Guillermo muere o le expulsan y el agente carga otra partida, el visor
+espera a que la frase termine de pasar, avisa de que la partida ha acabado y solo entonces sigue con la siguiente.
+
 ### Repetir una partida
 
 El servidor guarda cada sesión en una carpeta `ordenes/<fecha>-<proceso>/`, dentro de la carpeta de partidas. Con el

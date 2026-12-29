@@ -13,6 +13,9 @@ de la pantalla escribe el motivo que dio el agente para la jugada.
 
 En vivo va con algo de retraso: el agente da veinte pasos en un instante y luego
 piensa. Si se acumulan más de --retraso segundos, acelera hasta ponerse al día.
+Los finales no se aceleran ni se cortan: antes de cargar otra partida deja que
+termine de pasar la última frase, y si Guillermo ha muerto o le han expulsado lo
+dice y espera unos segundos.
 
 Teclas: espacio pausa, + y - velocidad, M silencio, Esc salir.
 Necesita pygame y libAbadIA.so (compilada con Makefile.libtest).
@@ -28,6 +31,8 @@ import time
 
 PASO = 36 / 300  # segundos: Juego::_numInterruptsPerLogicUpdate a 300 interrupciones/s
 SONIDOS = "abrir aporrear campanas cerrar coger dejar espejo final fondo inicio pasos tintineo".split()
+DESENLACE = 200  # pasos como mucho para que acabe de pasar la última frase
+ESPERA_FIN = 3  # segundos con la última imagen tras el fin de una partida
 FRANJA = 76  # píxeles bajo la pantalla para el motivo de la jugada
 CONTINUOS = {"final", "fondo", "inicio"}  # suenan en bucle hasta que el juego los para
 # mismos índices que en abadIA-MCP.py
@@ -153,8 +158,9 @@ def difiere(antes, estado, r):
 
 class Partida:
     """Aplica las órdenes, paso a paso."""
-    def __init__(self, juego, carpeta):
+    def __init__(self, juego, carpeta, enseña=True):
         self.juego = juego
+        self.enseña = enseña  # False: solo repite, sin entretenerse en los finales
         self.carpeta = carpeta
         self.guardadas = {}
         self.pid = None
@@ -162,10 +168,38 @@ class Partida:
         self.aviso = None
         self.texto = ""
         self.porque = ""  # el último motivo que dio el agente
+        self.fin = ""  # aviso mientras se enseña un final
+        self.paso_extra = False  # el paso no es del agente
+
+    def desenlace(self):
+        """Generador: lo que le falta por enseñar a la partida antes de dejarla.
+
+        El servidor para en cuanto Guillermo muere, pero la frase tarda unos ochenta
+        pasos en cruzar el marcador. Son pasos de más: solo valen si después se carga
+        otra partida, que borra lo que hayan cambiado."""
+        e = self.ultimo
+        if not e:
+            return
+        if e["haFracasado"]:
+            self.fin = "FIN DE LA PARTIDA: día %s, %s. Después, el agente carga otra." % (
+                e["dia"], MOMENTOS[e["momentoDia"]].lower())
+        self.paso_extra = True
+        for _ in range(DESENLACE):
+            if e["estado_scroll"] != "activo":
+                break
+            e = self.juego.paso([])
+            yield e
+        if self.fin:
+            for _ in range(int(ESPERA_FIN / PASO)):
+                yield None
+        self.paso_extra = False
+        self.fin = ""
 
     def aplica(self, o):
         """Generador: un estado por paso."""
         pid, que, dato, pasos, r, nombre, *extra = o
+        if self.enseña and (que == "cargar_partida" or pid != self.pid):
+            yield from self.desenlace()
         if pid != self.pid:  # otro servidor: empieza una partida nueva
             if self.pid is not None:
                 self.juego.carga(self.juego.nueva)
@@ -257,7 +291,7 @@ def main():
     cola = collections.deque(registro.nuevas())
     if not cola and not vivo:
         sys.exit("No hay órdenes en " + a.registro)
-    partida = Partida(Juego(a.lib), a.partidas)
+    partida = Partida(Juego(a.lib), a.partidas, enseña=not a.comprueba)
 
     if a.comprueba:
         total = pasos = 0
@@ -299,7 +333,7 @@ def main():
         w, h = int(1280 * escala), int(800 * escala)
         ventana.fill((0, 0, 0))
         ventana.blit(pygame.transform.scale(imagen, (w, h)), ((ancho - w) // 2, (alto - h) // 2))
-        for n, linea in enumerate(renglones(partida.porque, lambda t: letra.size(t)[0], ancho - 24)[:3]):
+        for n, linea in enumerate(renglones(partida.fin or partida.porque, lambda t: letra.size(t)[0], ancho - 24)[:3]):
             ventana.blit(letra.render(linea, True, (235, 225, 190)), (12, alto + 6 + n * 22))
         pygame.display.flip()
 
@@ -323,11 +357,14 @@ def main():
     if vivo and not a.desde_el_principio:  # lo ya jugado, de golpe
         for _ in range(ultima_partida(cola)):
             cola.popleft()
+        partida.enseña = False
         while cola:
             for _ in partida.aplica(cola.popleft()):
                 pass
+        partida.enseña = True
     pendientes = sum(o[3] for o in cola)
     actual = None
+    es_final = False  # la jugada en curso acaba la partida
     toca = mira = time.monotonic()
     titulo = None
     redibuja = True
@@ -353,11 +390,12 @@ def main():
             pendientes += sum(o[3] for o in nuevas)
             mira = ahora + 0.1
         ritmo = velocidad
-        if vivo and pendientes * PASO > a.retraso:
+        if vivo and pendientes * PASO > a.retraso and not es_final and not partida.paso_extra:
             ritmo *= min(8, pendientes * PASO / a.retraso + 1)
         if not pausa and ahora >= toca and (actual or cola):
             while actual or cola:
                 if actual is None:
+                    es_final = 'motivo="fin_partida"' in cola[0][4]
                     actual = partida.aplica(cola.popleft())
                 try:
                     estado = next(actual)
@@ -365,7 +403,8 @@ def main():
                     actual = None
                     continue
                 if estado:
-                    pendientes -= 1
+                    if not partida.paso_extra:
+                        pendientes -= 1
                     suena(estado)
                 redibuja = True
                 break
