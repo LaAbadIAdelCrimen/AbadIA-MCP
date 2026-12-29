@@ -97,6 +97,18 @@ $V ordenes/20261228-142500-1/               # verla
 $V ordenes/20261228-142500-1/ --comprueba   # sin ventana: dice si la repetición coincide
 ```
 
+### Volver a ver un fallo
+
+Con la misma carpeta de órdenes, el visor sabe dónde murió Guillermo, dónde le expulsaron y dónde bajó el obsequium:
+
+```bash
+$V ordenes/20261228-142500-1/ --escenas     # los lista, numerados
+$V ordenes/20261228-142500-1/ --escena 3    # enseña el tercero, desde un minuto antes
+```
+
+Con `--segundos N` se elige cuánto se ve antes del fallo; con 0 empieza en la última partida cargada. Al terminar, `R` lo
+repite. El visor en directo puede seguir abierto a la vez.
+
 ### Teclas y opciones
 
 | Tecla | Qué hace |
@@ -104,6 +116,7 @@ $V ordenes/20261228-142500-1/ --comprueba   # sin ventana: dice si la repetició
 | Espacio | Pausa y continúa |
 | `+` y `-` | Doble o mitad de velocidad |
 | `M` | Quita y pone el sonido |
+| `R` | Repite la escena (con `--escena`) |
 | Esc | Cierra el visor |
 
 | Opción | Qué hace |

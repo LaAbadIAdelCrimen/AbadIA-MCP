@@ -10,6 +10,8 @@ de la pantalla escribe el motivo que dio el agente para la jugada.
   python3 visor.py --desde-el-principio  repite todo el registro
   python3 visor.py registro.txt          repite un registro guardado
   python3 visor.py ordenes/20261228-.../ repite la partida exacta que guardó el servidor
+  python3 visor.py ordenes/.../ --escenas    lista los fallos: muertes, expulsiones y regañinas
+  python3 visor.py ordenes/.../ --escena 3   vuelve a enseñar el tercero
 
 En vivo va con algo de retraso: el agente da veinte pasos en un instante y luego
 piensa. Si se acumulan más de --retraso segundos, acelera hasta ponerse al día.
@@ -17,7 +19,7 @@ Los finales no se aceleran ni se cortan: antes de cargar otra partida deja que
 termine de pasar la última frase, y si Guillermo ha muerto o le han expulsado lo
 dice y espera unos segundos.
 
-Teclas: espacio pausa, + y - velocidad, M silencio, Esc salir.
+Teclas: espacio pausa, + y - velocidad, M silencio, R repite la escena, Esc salir.
 Necesita pygame y libAbadIA.so (compilada con Makefile.libtest).
 """
 import argparse
@@ -169,6 +171,7 @@ class Partida:
         self.texto = ""
         self.porque = ""  # el último motivo que dio el agente
         self.fin = ""  # aviso mientras se enseña un final
+        self.cierre = False  # es una escena suelta: no hay nada después
         self.paso_extra = False  # el paso no es del agente
 
     def desenlace(self):
@@ -181,8 +184,9 @@ class Partida:
         if not e:
             return
         if e["haFracasado"]:
-            self.fin = "FIN DE LA PARTIDA: día %s, %s. Después, el agente carga otra." % (
-                e["dia"], MOMENTOS[e["momentoDia"]].lower())
+            self.fin = "FIN DE LA PARTIDA: día %s, %s.%s" % (
+                e["dia"], MOMENTOS[e["momentoDia"]].lower(),
+                "" if self.cierre else " Después, el agente carga otra.")
         self.paso_extra = True
         for _ in range(DESENLACE):
             if e["estado_scroll"] != "activo":
@@ -193,7 +197,16 @@ class Partida:
             for _ in range(int(ESPERA_FIN / PASO)):
                 yield None
         self.paso_extra = False
-        self.fin = ""
+        if not self.cierre:
+            self.fin = ""
+
+    def salta(self, ordenes):
+        """Aplica las órdenes de golpe, sin enseñarlas."""
+        self.enseña = False
+        for o in ordenes:
+            for _ in self.aplica(o):
+                pass
+        self.enseña = True
 
     def aplica(self, o):
         """Generador: un estado por paso."""
@@ -248,6 +261,36 @@ def ultima_partida(ordenes):
     return inicio
 
 
+def escenas(ordenes, segundos):
+    """Los fallos del agente: (primera orden, última orden, descripción).
+
+    Cada escena empieza `segundos` antes del fallo, sin pasar de la carga anterior."""
+    lista = []
+    corte = 0  # donde empieza la partida en curso
+    obsequium = None
+    for i, (pid, que, dato, pasos, r, nombre, *_) in enumerate(ordenes):
+        if que == "cargar_partida" or i and pid != ordenes[i - 1][0] or "partida_nueva" in r:
+            corte, obsequium = i, None
+        m = re.search(r"\bobsequium=(\d+)", r)
+        if not m:
+            continue
+        antes, obsequium = obsequium, int(m[1])
+        fin = 'motivo="fin_partida"' in r
+        if not fin and (antes is None or obsequium >= antes):
+            continue
+        inicio, quedan = i, segundos / PASO
+        while inicio > corte and (not segundos or quedan > 0):
+            inicio -= 1
+            quedan -= ordenes[inicio][3]
+        campo = {c: re.search(r'\b%s="?([^"]*?)"?(?= \w+=|$)' % c, r) for c in ("dia", "momento", "frase")}
+        campo = {c: m[1] if m else "" for c, m in campo.items()}
+        lista.append((inicio, i, "día %s, %s: %s%s" % (
+            campo["dia"], campo["momento"].lower(),
+            "FIN DE LA PARTIDA" if fin else "obsequium de %d a %d" % (antes, obsequium),
+            ". «%s»" % campo["frase"] if campo["frase"] else "")))
+    return lista
+
+
 def renglones(texto, mide, ancho):
     """Parte el texto por palabras para que quepa a lo ancho."""
     lineas = [""]
@@ -280,7 +323,12 @@ def main():
     p.add_argument("--velocidad", type=float, default=1)
     p.add_argument("--retraso", type=float, default=20, help="segundos acumulados a partir de los que acelera en vivo")
     p.add_argument("--comprueba", action="store_true", help="sin ventana: repite el registro y dice si coincide")
+    p.add_argument("--escenas", action="store_true", help="sin ventana: lista los fallos del registro, numerados")
+    p.add_argument("--escena", type=int, metavar="N", help="enseña solo el fallo N de esa lista")
+    p.add_argument("--segundos", type=float, default=60, help="cuánto enseña antes del fallo; 0, desde la última carga")
     a = p.parse_args()
+    if (a.escenas or a.escena is not None) and not a.registro:
+        p.error("para las escenas hay que indicar un registro o una carpeta de órdenes")
 
     if a.registro and os.path.isdir(a.registro):
         a.partidas = a.registro
@@ -291,7 +339,29 @@ def main():
     cola = collections.deque(registro.nuevas())
     if not cola and not vivo:
         sys.exit("No hay órdenes en " + a.registro)
+    escena = None
+    if a.escenas or a.escena is not None:
+        cola = list(cola)
+        lista = escenas(cola, a.segundos)
+        if a.escenas:
+            for n, (_, _, texto) in enumerate(lista, 1):
+                print("%3d. %s" % (n, texto))
+            sys.exit(0 if lista else "No hay fallos en " + a.registro)
+        if not 1 <= a.escena <= len(lista):
+            sys.exit("No existe la escena %d: hay %d" % (a.escena, len(lista)))
+        escena = lista[a.escena - 1]
     partida = Partida(Juego(a.lib), a.partidas, enseña=not a.comprueba)
+
+    if escena:  # lo anterior se repite de golpe, para llegar a la escena exacta
+        inicio = escena[0] + (cola[escena[0]][1] == "cargar_partida")
+        carga = max((i for i in range(inicio) if cola[i][1] == "cargar_partida"), default=0)
+        partida.salta(cola[:inicio])
+        previas = cola[carga:inicio]  # para repetirla: una partida guardada a medias no sigue igual
+        cola = collections.deque(cola[inicio:escena[1] + 1])
+        if partida.aviso:
+            print("Ojo, la repetición no coincide con la partida:", partida.aviso, file=sys.stderr)
+        partida.cierre = True
+        toda = list(cola)
 
     if a.comprueba:
         total = pasos = 0
@@ -357,13 +427,11 @@ def main():
     if vivo and not a.desde_el_principio:  # lo ya jugado, de golpe
         for _ in range(ultima_partida(cola)):
             cola.popleft()
-        partida.enseña = False
-        while cola:
-            for _ in partida.aplica(cola.popleft()):
-                pass
-        partida.enseña = True
+        partida.salta(cola)
+        cola.clear()
     pendientes = sum(o[3] for o in cola)
     actual = None
+    por_cerrar = bool(escena)  # falta enseñar cómo acaba la escena
     es_final = False  # la jugada en curso acaba la partida
     toca = mira = time.monotonic()
     titulo = None
@@ -381,6 +449,14 @@ def main():
                     velocidad = max(0.25, velocidad / 2)
                 elif e.key == pygame.K_m:
                     mudo = not mudo
+                elif e.key == pygame.K_r and escena:
+                    partida.juego.carga(partida.juego.nueva)
+                    partida.ultimo = partida.aviso = None
+                    partida.porque = partida.fin = ""
+                    partida.salta(previas)
+                    partida.paso_extra, por_cerrar = False, True
+                    cola, actual = collections.deque(toda), None
+                    pendientes = sum(o[3] for o in cola)
             if e.type in (pygame.VIDEORESIZE, pygame.VIDEOEXPOSE):
                 redibuja = True
         ahora = time.monotonic()
@@ -389,6 +465,9 @@ def main():
             cola.extend(nuevas)
             pendientes += sum(o[3] for o in nuevas)
             mira = ahora + 0.1
+        if por_cerrar and not actual and not cola:
+            actual = partida.desenlace()
+            por_cerrar = False
         ritmo = velocidad
         if vivo and pendientes * PASO > a.retraso and not es_final and not partida.paso_extra:
             ritmo *= min(8, pendientes * PASO / a.retraso + 1)
@@ -415,10 +494,10 @@ def main():
             redibuja = False
         if pausa:
             que = "en pausa"
-        elif actual or cola:
+        elif actual or cola or por_cerrar:
             que = "%s   x%.3g   faltan %d s" % (partida.texto, ritmo, pendientes * PASO)
         else:
-            que = "el agente está pensando" if vivo else "fin de la partida"
+            que = "el agente está pensando" if vivo else "R para verlo otra vez" if escena else "fin de la partida"
         nuevo = "AbadIA - " + que + ("   [NO COINCIDE: %s]" % partida.aviso if partida.aviso else "")
         if nuevo != titulo:
             pygame.display.set_caption(nuevo)
