@@ -181,6 +181,9 @@ class Partida:
         self.fin = ""  # aviso mientras se enseña un final
         self.cierre = False  # es una escena suelta: no hay nada después
         self.paso_extra = False  # el paso no es del agente
+        self.en_vivo = False  # enseña el final en cuanto llega, sin esperar a otra carga
+        self.acabada = None  # estado cuyo final ya se ha enseñado
+        self.completa = False
 
     def desenlace(self):
         """Generador: lo que le falta por enseñar a la partida antes de dejarla.
@@ -191,7 +194,14 @@ class Partida:
         e = self.ultimo
         if not e:
             return
-        if e["haFracasado"]:
+        if self.acabada is e:  # ya se enseñó entero al terminar
+            self.fin, self.acabada = "", None
+            return
+        self.completa = bool(e.get("investigacionCompleta"))
+        if self.completa:
+            self.fin = "INVESTIGACIÓN COMPLETA. Guillermo ha resuelto el misterio de la abadía el día %s, con %s de obsequium." % (
+                e["dia"], e["obsequium"])
+        elif e["haFracasado"]:
             self.fin = "FIN DE LA PARTIDA: día %s, %s.%s" % (
                 e["dia"], MOMENTOS[e["momentoDia"]].lower(),
                 "" if self.cierre else " Después, el agente carga otra.")
@@ -205,7 +215,9 @@ class Partida:
             for _ in range(int(ESPERA_FIN / PASO)):
                 yield None
         self.paso_extra = False
-        if not self.cierre:
+        if self.en_vivo:
+            self.acabada = self.ultimo  # se queda el aviso hasta que haya algo nuevo que enseñar
+        elif not self.cierre:
             self.fin = ""
 
     def salta(self, ordenes):
@@ -227,13 +239,16 @@ class Partida:
     def aplica(self, o):
         """Generador: un estado por paso."""
         pid, que, dato, pasos, r, nombre, *extra = o
-        if self.enseña and (que == "cargar_partida" or pid != self.pid):
+        if self.enseña and not self.en_vivo and (que == "cargar_partida" or pid != self.pid):
             yield from self.desenlace()
+        if self.en_vivo and que != "guardar_partida":  # en vivo el final ya se enseñó al llegar: con la primera orden nueva deja sitio a las acciones
+            self.fin, self.acabada, self.completa = "", None, False
         if pid != self.pid:  # otro servidor: empieza una partida nueva
             if self.pid is not None:
                 self.juego.carga(self.juego.nueva)
             self.pid = pid
             self.ultimo = self.aviso = None
+            self.porque = ""
         if len(extra) > 1 and extra[1]:
             self.porque = extra[1]
         if extra and self.juego.semilla:
@@ -401,6 +416,8 @@ def main():
     p.add_argument("--vivo", default="/tmp/abadiaFB/registro-mcp.log", help="registro que se sigue en vivo")
     p.add_argument("--lib", default=os.path.join(aqui, "libAbadIA.so"))
     p.add_argument("--sonidos", default=os.path.join(aqui, "../../../VigasocoSDL/roms/abadia"), help="carpeta de los .wav")
+    p.add_argument("--libro", help="carpeta con libro.py y guion.json: enseña la partida como un libro abierto")
+    p.add_argument("--voces", help="carpeta con guion.json (motivo de la jugada: .wav) para narrar mientras se ve")
     p.add_argument("--partidas", default=os.path.expanduser("~/partidas-abadia"), help="carpeta de los .save")
     p.add_argument("--desde-el-principio", action="store_true")
     p.add_argument("--velocidad", type=float, default=1)
@@ -468,14 +485,27 @@ def main():
     pygame.display.init()
     ventana = pygame.display.set_mode((1280, 800 + FRANJA), pygame.RESIZABLE)
     pygame.font.init()
+    libro = None
+    if a.libro:
+        sys.path.insert(0, a.libro)
+        from libro import Libro
+        ventana = pygame.display.set_mode((1920, 1080), pygame.RESIZABLE)
+        libro = Libro(os.path.join(a.libro, "guion.json"))
     letra = pygame.font.Font(None, 28)
-    sonidos = {}
+    sonidos, voces, voz, dicho = {}, {}, None, None
     try:
         pygame.mixer.init(22050, -16, 2, 2048)  # con 512 (23 ms) puede haber cortes en WSLg
         for i, nombre in enumerate(SONIDOS):
             ruta = os.path.join(a.sonidos, nombre + ".wav")
             if os.path.exists(ruta):
                 sonidos[i] = pygame.mixer.Sound(ruta)
+        if a.voces:
+            with open(os.path.join(a.voces, "guion.json"), encoding="utf-8") as f:
+                voces = {m: pygame.mixer.Sound(os.path.join(a.voces, v)) for m, v in json.load(f).items()}
+            pygame.mixer.set_reserved(1)  # la voz tiene su propio canal
+            voz = pygame.mixer.Channel(0)
+            if libro:
+                libro.duras = {m: v.get_length() for m, v in voces.items()}
     except pygame.error as e:
         print("Sin sonido:", e, file=sys.stderr)
 
@@ -487,6 +517,10 @@ def main():
         pixeles, paleta = partida.juego.pantalla()
         imagen = pygame.image.frombuffer(pixeles, (640, 200), "P")
         imagen.set_palette([tuple(paleta[i:i + 3]) for i in range(0, 768, 3)])
+        if libro:
+            libro.dibuja(ventana, imagen, partida.fin or partida.porque if empezado else "Pulsa la barra espaciadora para empezar")
+            pygame.display.flip()
+            return
         ancho, alto = ventana.get_size()
         alto = max(1, alto - FRANJA)
         escala = min(ancho / 1280, alto / 800)
@@ -503,6 +537,9 @@ def main():
     sonando = set()
 
     def suena(estado):
+        if voz:  # los pasos bajan mientras habla el narrador
+            for s in sonidos.values():
+                s.set_volume(0.45 if voz.get_busy() else 1)
         for i, s in sonidos.items():
             activo = bool(estado["sonidos"][i])
             if SONIDOS[i] not in CONTINUOS:
@@ -515,7 +552,10 @@ def main():
                 s.stop()
                 sonando.discard(i)
 
-    mudo = pausa = False
+    partida.en_vivo = vivo
+    mudo = False
+    pausa = bool(libro and (not vivo or a.desde_el_principio))  # el libro espera a que se pulse espacio
+    empezado = not pausa
     velocidad = a.velocidad
     if vivo and not a.desde_el_principio:  # lo ya jugado, de golpe
         for _ in range(ultima_partida(cola)):
@@ -528,6 +568,9 @@ def main():
     es_final = False  # la jugada en curso acaba la partida
     toca = mira = time.monotonic()
     titulo = None
+    pinta = 0
+    callado = False
+    luego = None  # voz que espera a que se vea el mapa
     redibuja = True
     while True:
         for e in pygame.event.get():
@@ -552,11 +595,16 @@ def main():
                 redibuja = True
             elif e.type == pygame.KEYDOWN:
                 if e.key == pygame.K_SPACE:
-                    pausa = not pausa
+                    pausa, empezado, redibuja = not pausa, True, True
                 elif e.unicode == "+":
                     velocidad = min(16, velocidad * 2)
                 elif e.unicode == "-":
                     velocidad = max(0.25, velocidad / 2)
+                elif e.key == pygame.K_r and libro and not vivo:
+                    os.execv(sys.executable, [sys.executable] + sys.argv)
+                elif e.key == pygame.K_F11:
+                    pygame.display.toggle_fullscreen()
+                    redibuja = True
                 elif e.key == pygame.K_m:
                     mudo = not mudo
                 elif e.key == pygame.K_d and not vivo:
@@ -585,25 +633,47 @@ def main():
         ritmo = velocidad
         if vivo and pendientes * PASO > a.retraso and not es_final and not partida.paso_extra:
             ritmo *= min(8, pendientes * PASO / a.retraso + 1)
-        if not pausa and ahora >= toca and (actual or cola):
+        if luego and ahora >= luego[0]:
+            voz.play(voces[luego[1]])
+            luego = None
+        if libro and callado != libro.ocupado():  # mientras se mira el mapa solo se oye al narrador
+            callado = libro.ocupado()
+            for x in sonidos.values():
+                x.set_volume(0 if callado else 1)
+        if not pausa and ahora >= toca and (actual or cola) and not (libro and libro.ocupado()):
             while actual or cola:
                 if actual is None:
                     es_final = 'motivo="fin_partida"' in cola[0][4]
-                    actual = partida.aplica(cola.popleft())
+                    o = cola.popleft()
+                    actual = partida.aplica(o)
+                    motivo = o[7] if len(o) > 7 else ""
+                    if motivo in voces and motivo != dicho and not mudo:
+                        if libro and "mapa" in dict(libro.notas(motivo)):
+                            luego = (ahora + 1.4, motivo)  # cuando la hoja haya caído
+                        else:
+                            voz.play(voces[motivo])
+                    dicho = motivo or dicho
                 try:
                     estado = next(actual)
                 except StopIteration:
                     actual = None
+                    if vivo and es_final and partida.ultimo and partida.acabada is not partida.ultimo:
+                        actual = partida.desenlace()
                     continue
                 if estado:
                     if not partida.paso_extra:
                         pendientes -= 1
                     suena(estado)
+                    if libro:
+                        libro.mira(estado, MOMENTOS)
                 redibuja = True
                 break
             # sin prisas atrasadas: tras una espera no se dan pasos de golpe
             toca = max(toca + PASO / ritmo, ahora)
+        if libro and libro.animado() and ahora >= pinta:  # los comentarios se escriben poco a poco
+            redibuja = True
         if redibuja:
+            pinta = ahora + 0.04
             dibuja()
             redibuja = False
         if pausa:
@@ -615,6 +685,12 @@ def main():
         nuevo = "AbadIA - " + que + ("   [NO COINCIDE: %s]" % partida.aviso if partida.aviso else "")
         if nuevo != titulo:
             pygame.display.set_caption(nuevo)
+            if vivo:  # para que el agente sepa por dónde va la imagen antes de contar nada
+                try:
+                    with open("/dev/shm/visor-estado", "w") as f:
+                        f.write(nuevo)
+                except OSError:
+                    pass
             titulo = nuevo
         time.sleep(0.005)
 

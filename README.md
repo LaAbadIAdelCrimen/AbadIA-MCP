@@ -98,6 +98,21 @@ $V ordenes/20261228-142500-1/               # verla
 $V ordenes/20261228-142500-1/ --comprueba   # sin ventana: dice si la repetición coincide
 ```
 
+### Ver la partida como un libro
+
+Con `--libro`, el visor enseña la partida en un libro abierto: el juego en una página y los planes y notas del agente en
+la otra. Con `--voces`, además, se oye una narración. Al repetir una partida, empieza en pausa: pulsa espacio.
+
+```bash
+$V ordenes/20261228-142500-1/ --libro carpeta-del-libro --voces carpeta-de-voces
+```
+
+- `carpeta-del-libro` lleva una copia de `mcp/libro/libro.py` y un `guion.json` que relaciona el motivo de una jugada con
+  sus notas: `{"motivo": {"Título de la nota": "Texto"}}`. Sin él, el libro sale sin notas.
+- `carpeta-de-voces` lleva los `.wav` y otro `guion.json`: `{"motivo": "voz.wav"}`.
+
+El libro usa la letra Garamond de Windows si la encuentra en WSL; si no, la que trae pygame.
+
 ### Volver a ver un fallo
 
 Pulsa `F` en cualquier ventana del visor: sale la lista de muertes, expulsiones y bajadas de obsequium, con la más
