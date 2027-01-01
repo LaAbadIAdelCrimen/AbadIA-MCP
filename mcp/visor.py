@@ -43,7 +43,8 @@ FRANJA = 76  # píxeles bajo la pantalla para el motivo de la jugada
 CONTINUOS = {"final", "fondo", "inicio"}  # suenan en bucle hasta que el juego los para
 # mismos índices que en abadIA-MCP.py
 TECLAS = {"arriba": [0], "izquierda": [1], "derecha": [3], "abajo": [2], "espacio": [4],
-          "s": [36], "n": [31], "qr": [34, 35], "nada": []}
+          "a": [0], "l": [1], "k": [3], "z": [2], "s": [36], "n": [31], "q": [34], "r": [35],
+          "qr": [34, 35]}  # "qr" es de las grabaciones antiguas
 MOMENTOS = ["NOCHE", "PRIMA", "TERCIA", "SEXTA", "NONA", "VISPERAS", "COMPLETAS"]
 LINEA = re.compile(r"^\S+ \S+ \[(\d+)\] (\w+) ?(.*?) -> (.*) \(\d+ ms\)$")
 
@@ -127,16 +128,19 @@ def orden(linea):
     semilla = re.search(r"\bsemilla=(\d+)", args)
     semilla = int(semilla[1]) if semilla else 0
     if nombre == "pulsar":
-        tecla = re.search(r"tecla=(\S+)", args)
+        tecla = re.search(r"tecla=(.+?)(?= (?:veces|semilla|porque)=|$)", args)
         pasos = re.search(r"\bpasos=(\d+)", r)
-        if not tecla or not pasos or tecla[1].lower() not in TECLAS:
+        if not tecla or not pasos:
             return None
+        tecla = "".join(tecla[1].lower().split())
+        # varias a la vez van unidas con +; las que el juego no atiende solo dejan pasar el tiempo
+        controles = sorted({c for t in tecla.split("+") for c in TECLAS.get(t, [])})
         porque = re.search(r'\bporque=(".*")$', args)
         try:
             porque = json.loads(porque[1]) if porque else ""
         except ValueError:
             porque = ""
-        return pid, "pasos", TECLAS[tecla[1].lower()], int(pasos[1]), r, tecla[1].lower(), semilla, porque
+        return pid, "pasos", controles, int(pasos[1]), r, tecla, semilla, porque
     if nombre == "step":
         return pid, "pasos", [int(n) for n in re.findall(r"\d+", args.split("]")[0])], 1, r, "step", semilla
     if nombre in ("guardar_partida", "cargar_partida"):

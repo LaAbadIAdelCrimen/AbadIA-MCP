@@ -6,6 +6,7 @@ sonido para que una persona vea la partida.
 | Fichero | Qué es |
 |---|---|
 | `mcp/abadIA-MCP.py` | El servidor: las herramientas que usa el agente |
+| `mcp/oscuridad.py` | Lo usa el servidor para no enseñar en el JSON lo que a oscuras no se ve |
 | `mcp/registro.py` | Lo usa el servidor para anotar cada jugada y publicar la página en vivo |
 | `mcp/visor.py` | El visor. Es independiente: no hace falta para jugar |
 
